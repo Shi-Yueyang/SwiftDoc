@@ -2,8 +2,15 @@ import os
 import sys
 import platform
 from pathlib import Path
+from typing import NoReturn
 
 import chardet
+
+
+def fail(message: str) -> NoReturn:
+    """Print a user-facing error to stderr and exit with code 1."""
+    print(f"Error: {message}", file=sys.stderr)
+    raise SystemExit(1)
 
 
 def enable_ansi_support():

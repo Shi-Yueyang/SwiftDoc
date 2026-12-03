@@ -206,6 +206,21 @@ def sample_types_json(tmp_path, sample_type_definitions):
 
 
 @pytest.fixture
+def captured_phases(monkeypatch):
+    """Replace the moduledesign pipeline phases with recorders and return the record dict.
+
+    Also no-ops cli.configure_logging but records the verbose flag it receives.
+    """
+    import cli
+    import moduledesign.runner
+    calls = {}
+    monkeypatch.setattr(moduledesign.runner, "run_extract_phase", lambda args: calls.__setitem__("extract", args))
+    monkeypatch.setattr(moduledesign.runner, "run_docgen_phase", lambda args: calls.__setitem__("docgen", args))
+    monkeypatch.setattr(cli, "configure_logging", lambda verbose=False: calls.__setitem__("verbose", verbose))
+    return calls
+
+
+@pytest.fixture
 def sample_globals_json(tmp_path):
     """Write sample global variables to a temp JSON file."""
     data = {
