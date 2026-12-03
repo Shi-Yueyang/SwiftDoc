@@ -6,7 +6,7 @@ import sys
 from types import SimpleNamespace
 
 from config.manager import ensure_ai_config_interactive
-from config.toml_config import load_toml
+from config.toml_config import DEFAULT_CONFIG_NAME, load_toml
 from _version import VERSION
 from pipeline import run_extract_phase, run_docgen_phase
 from core.utils import get_default_cache_dir
@@ -17,14 +17,20 @@ swift-doc {VERSION} - C code analysis that generates documentation with call gra
 
 Usage:
   swift-doc <config.toml>
+  swift-doc <project-folder>
 
+Passing a folder auto-picks its config: swift-doc.toml wins, otherwise a
+single .toml at the top level of the folder is used.
 All options live in the TOML config file; there are no CLI flags.
 Relative paths in the config (root_dir, output_folder, cache_dir) resolve
 against the config file's directory, so drag-and-drop onto the exe works.
 """
 
+# Document types this build can generate.
+SUPPORTED_TYPES: tuple[str, ...] = ("moduledesign",)
+
 # -- built-in defaults for generate params (used when TOML doesn't set them) --
-_DEFAULTS = {
+_DEFAULTS: dict[str, str | int] = {
     "output_folder": "out",
     "format": "docx",
     "group_by": "file",
@@ -36,7 +42,7 @@ _DEFAULTS = {
 }
 
 # Valid values per option key, validated after TOML resolution.
-_CHOICES = {
+_CHOICES: dict[str, tuple[str, ...]] = {
     "format": ("markdown", "docx"),
     "group_by": ("function", "file"),
     "style": ("plain", "slate", "fearless", "red", "table"),
@@ -49,6 +55,36 @@ _CHOICES = {
 def _fail(message: str) -> None:
     print(f"Error: {message}", file=sys.stderr)
     sys.exit(1)
+
+
+def _usage_error(message: str) -> None:
+    print(USAGE, file=sys.stderr)
+    _fail(message)
+
+
+def _discover_config(folder: str) -> str:
+    """Pick the config TOML at the first level of a dragged-in *folder*.
+
+    ``DEFAULT_CONFIG_NAME`` wins outright; otherwise the folder's only
+    ``.toml`` file is used. Zero or several ambiguous candidates fail
+    with a friendly message.
+    """
+    preferred = os.path.join(folder, DEFAULT_CONFIG_NAME)
+    if os.path.isfile(preferred):
+        return preferred
+    candidates = sorted(
+        name for name in os.listdir(folder)
+        if name.lower().endswith(".toml") and os.path.isfile(os.path.join(folder, name))
+    )
+    if len(candidates) == 1:
+        return os.path.join(folder, candidates[0])
+    if not candidates:
+        _fail(f"no .toml config found in folder: {folder} (expected {DEFAULT_CONFIG_NAME})")
+    _fail(
+        f"multiple .toml configs in folder: {folder}"
+        f" - name one '{DEFAULT_CONFIG_NAME}' or drag the config file itself"
+        f" (found: {', '.join(candidates)})"
+    )
 
 
 def configure_logging(verbose: bool = False) -> None:
@@ -64,7 +100,7 @@ def configure_logging(verbose: bool = False) -> None:
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
 
-def validate_paths(root_dir: str, analyse_dirs: list) -> None:
+def validate_paths(root_dir: str, analyse_dirs: list[str]) -> None:
     root_path = os.path.abspath(root_dir)
     for analyse_dir in analyse_dirs:
         analyse_path = os.path.abspath(analyse_dir)
@@ -91,10 +127,14 @@ def run_from_config(config_path: str) -> None:
     cache_dir) or against root_dir (analyse_dirs).
     """
     toml_config = load_toml(config_path)
+    configure_logging(verbose=bool(toml_config.get("verbose")))
 
     doc_type = toml_config.get("type")
-    if doc_type != "moduledesign":
-        _fail(f"unknown document type '{doc_type}' in {config_path}")
+    if doc_type not in SUPPORTED_TYPES:
+        _fail(
+            f"unknown document type '{doc_type}' in {config_path}"
+            f" (supported: {', '.join(SUPPORTED_TYPES)})"
+        )
 
     config_dir = os.path.dirname(os.path.abspath(config_path))
 
@@ -103,47 +143,43 @@ def run_from_config(config_path: str) -> None:
         _fail(f"root_dir is required in {config_path}")
     root_dir = _resolve_relative(root_dir, config_dir)
 
-    configure_logging(verbose=bool(toml_config.get("verbose")))
-
     # Resolve every option that has a built-in default, then validate.
-    options = {}
-    for key, default in _DEFAULTS.items():
-        if key in ("output_folder",):
-            continue
-        options[key] = toml_config.get(key) or default
+    options: dict[str, str | int] = {
+        key: toml_config.get(key) or default for key, default in _DEFAULTS.items()
+    }
     for key, allowed in _CHOICES.items():
         if options[key] not in allowed:
             _fail(
                 f"invalid {key} = '{options[key]}' in {config_path}"
                 f" (allowed: {', '.join(allowed)})"
             )
+    try:
+        ai_workers = int(options["ai_workers"])
+    except ValueError:
+        _fail(f"ai_workers must be an integer in {config_path}, got '{options['ai_workers']}'")
 
-    output_folder = _resolve_relative(
-        toml_config.get("output_folder") or _DEFAULTS["output_folder"], config_dir)
+    # Path options resolve against the config dir; analyse_dirs against root_dir.
+    output_folder = _resolve_relative(options.pop("output_folder"), config_dir)
     cache_dir = _resolve_relative(
         toml_config.get("cache_dir") or str(get_default_cache_dir()), config_dir)
 
-    analyse_dirs = toml_config.get("analyse_dirs") or [root_dir]
-    analyse_dirs = [_resolve_relative(d, root_dir) for d in analyse_dirs]
+    analyse_dirs = [_resolve_relative(d, root_dir) for d in
+                    toml_config.get("analyse_dirs") or [root_dir]]
 
     ignore_calls = set(toml_config.get("ignore_calls") or [])
     ignore_types = set(toml_config.get("ignore_types") or [])
     ignore_kinds = toml_config.get("ignore_kinds") or []
     defines = set(toml_config.get("define_macros") or [])
-    sections = toml_config.get("sections") or {}
+    sections: dict[str, bool] = toml_config["sections"]
 
     try:
         validate_paths(root_dir, analyse_dirs)
     except ValueError as exc:
         _fail(str(exc))
 
+    # All cheap validation passed; anything interactive goes last.
     if options["ai"] == "on":
         ensure_ai_config_interactive()
-
-    try:
-        ai_workers = int(options["ai_workers"])
-    except ValueError:
-        _fail(f"ai_workers must be an integer in {config_path}, got '{options['ai_workers']}'")
 
     extract_args = SimpleNamespace(
         root_dir=root_dir,
@@ -179,21 +215,22 @@ def main() -> None:
     args = sys.argv[1:]
 
     if not args:
-        print(USAGE, file=sys.stderr)
-        sys.exit(1)
+        _usage_error("no config file given")
     if args[0] in ("-h", "--help"):
         print(USAGE)
         return
     if len(args) > 1:
-        print(USAGE, file=sys.stderr)
-        _fail(f"unexpected arguments: {' '.join(args[1:])} - all options belong in the TOML config")
+        _usage_error(
+            f"unexpected arguments: {' '.join(args[1:])}"
+            " - all options belong in the TOML config")
 
     config_path = args[0]
-    if not config_path.endswith(".toml"):
-        print(USAGE, file=sys.stderr)
-        _fail(f"expected a .toml config file, got: {config_path}")
-    if not os.path.isfile(config_path):
+    if not os.path.exists(config_path):
         _fail(f"config file not found: {config_path}")
+    if os.path.isdir(config_path):
+        config_path = _discover_config(config_path)
+    elif os.path.splitext(config_path)[1].lower() != ".toml":
+        _usage_error(f"expected a .toml config file or a folder containing one, got: {config_path}")
 
     run_from_config(config_path)
 

@@ -40,7 +40,7 @@ Long function names use `_wrap_text()` (underscore-aware line breaking) instead 
 
 ## TOML Project Config (`swift-doc.toml`)
 
-**Single usage:** `swift-doc <config.toml>` — the TOML config file is the only way to pass options; there are no CLI flags or subcommands. Entry logic in `cli.py:run_from_config()`. Resolution: **TOML > built-in defaults** (`cli.py:_DEFAULTS`), with per-option validation against `cli.py:_CHOICES` and a friendly error on bad values. `cli.py main()` rejects anything but exactly one `.toml` path argument.
+**Single usage:** `swift-doc <config.toml>` or `swift-doc <project-folder>` — the TOML config file is the only way to pass options; there are no CLI flags or subcommands. A folder argument auto-discovers its config at the **first level only** (`cli.py:_discover_config()`): `DEFAULT_CONFIG_NAME` (`swift-doc.toml`) wins outright, otherwise the folder's single `*.toml` is used; zero or multiple ambiguous configs fail with a friendly error. Entry logic in `cli.py:run_from_config()`. Resolution: **TOML > built-in defaults** (`cli.py:_DEFAULTS`), with per-option validation against `cli.py:_CHOICES` (document types against `cli.py:SUPPORTED_TYPES`) and a friendly error on bad values. `cli.py main()` rejects anything but exactly one path argument (a `.toml` file, case-insensitive, or a folder).
 
 Path semantics (drag-and-drop friendly): relative `root_dir`, `output_folder`, `cache_dir` resolve against the config file's directory; `analyse_dirs` entries resolve against `root_dir`. `verbose = true` in TOML enables debug logging.
 

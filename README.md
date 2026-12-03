@@ -18,13 +18,15 @@ file) — docs per file, call-graph PNGs in `figures/`, and a type appendix.
 
 ## Usage
 
-Point swift-doc at a TOML config file:
+Point swift-doc at a TOML config file — or at a folder containing one:
 
 ```bash
 swift-doc <config.toml>
+swift-doc <project-folder>   # auto-picks swift-doc.toml (or the folder's only .toml)
 ```
 
-On Windows, drag a `swift-doc.toml` onto `swift-doc.exe` for the same result.
+On Windows, drag a `swift-doc.toml` (or the folder holding it) onto `swift-doc.exe`
+for the same result.
 The config file carries every option. Relative paths (`root_dir`,
 `output_folder`, `cache_dir`) resolve against the config file's directory,
 and `analyse_dirs` entries resolve against `root_dir`.

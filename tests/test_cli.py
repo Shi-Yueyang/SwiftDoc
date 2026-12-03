@@ -118,13 +118,70 @@ class TestUsage:
         assert "unexpected arguments" in captured.err
         assert "TOML config" in captured.err
 
-    def test_non_toml_argument_rejected(self, tmp_path, monkeypatch, capsys):
+    def test_non_toml_file_argument_rejected(self, tmp_path, monkeypatch, capsys):
+        proj = _make_project(tmp_path)[0]
+        not_toml = proj / "notes.txt"
+        not_toml.write_text("hello", encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(not_toml)])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        assert "expected a .toml config file" in capsys.readouterr().err
+
+    def test_folder_argument_finds_default_config(self, tmp_path, monkeypatch, captured_phases):
+        proj, cfg_dir = _make_project(tmp_path)
+        _write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
+        main()
+        assert "extract" in captured_phases
+
+    def test_folder_argument_picks_single_other_toml(self, tmp_path, monkeypatch, captured_phases):
+        proj, cfg_dir = _make_project(tmp_path)
+        (cfg_dir / "custom.toml").write_text(
+            f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
+        main()
+        assert "extract" in captured_phases
+
+    def test_folder_prefers_default_name_over_others(self, tmp_path, monkeypatch, captured_phases):
+        proj, cfg_dir = _make_project(tmp_path)
+        _write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\ncache_dir = "picked"\n')
+        (cfg_dir / "other.toml").write_text(
+            f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
+        main()
+        assert captured_phases["docgen"].cache_dir.endswith(os.path.join(str(cfg_dir), "picked"))
+
+    def test_folder_without_toml_errors(self, tmp_path, monkeypatch, capsys):
         proj = _make_project(tmp_path)[0]
         monkeypatch.setattr("sys.argv", ["swift-doc", str(proj)])
         with pytest.raises(SystemExit) as exc:
             main()
         assert exc.value.code == 1
-        assert "expected a .toml config file" in capsys.readouterr().err
+        assert "no .toml config found in folder" in capsys.readouterr().err
+
+    def test_folder_with_ambiguous_tomls_errors(self, tmp_path, monkeypatch, capsys):
+        _, cfg_dir = _make_project(tmp_path)
+        (cfg_dir / "a.toml").write_text('root_dir = "."\n', encoding="utf-8")
+        (cfg_dir / "b.toml").write_text('root_dir = "."\n', encoding="utf-8")
+        (cfg_dir / "sub").mkdir()  # nested tomls must not count (first level only)
+        (cfg_dir / "sub" / "deep.toml").write_text('root_dir = "."\n', encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        captured = capsys.readouterr().err
+        assert "multiple .toml configs" in captured
+        assert "a.toml, b.toml" in captured
+        assert "deep.toml" not in captured
+
+    def test_toml_extension_is_case_insensitive(self, tmp_path, monkeypatch, captured_phases):
+        proj, cfg_dir = _make_project(tmp_path)
+        cfg = cfg_dir / "SWIFT-DOC.TOML"
+        cfg.write_text(f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg)])
+        main()
+        assert "extract" in captured_phases
 
     def test_missing_config_file_errors(self, tmp_path, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["swift-doc", str(tmp_path / "nope.toml")])

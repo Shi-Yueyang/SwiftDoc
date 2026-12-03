@@ -35,3 +35,7 @@ out
 ATO_CODE/
 ATP_CODE/
 examples/ato-code/
+examples/ato-code/**
+examples/ad-ato-code/
+examples/ad-ato-code/**
+**.docx
