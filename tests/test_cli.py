@@ -122,7 +122,7 @@ class TestUsage:
         assert exc.value.code == 1
         assert "config file not found" in capsys.readouterr().err
 
-    def test_folder_argument_finds_default_config(self, tmp_path, monkeypatch, captured_phases):
+    def test_folder_argument_finds_swift_doc_toml(self, tmp_path, monkeypatch, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
         write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
         monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
@@ -137,14 +137,16 @@ class TestUsage:
         main()
         assert "extract" in captured_phases
 
-    def test_folder_prefers_default_name_over_others(self, tmp_path, monkeypatch, captured_phases):
+    def test_folder_with_default_and_other_toml_is_ambiguous(self, tmp_path, monkeypatch, capsys):
         proj, cfg_dir = make_project(tmp_path)
-        write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\ncache_dir = "picked"\n')
+        write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
         (cfg_dir / "other.toml").write_text(
             f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
         monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
-        main()
-        assert captured_phases["docgen"].cache_dir.endswith(os.path.join(str(cfg_dir), "picked"))
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 1
+        assert "multiple .toml configs" in capsys.readouterr().err
 
     def test_folder_without_toml_errors(self, tmp_path, monkeypatch, capsys):
         proj = make_project(tmp_path)[0]

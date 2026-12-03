@@ -22,11 +22,11 @@ Point swift-doc at a TOML config file — or at a folder containing one:
 
 ```bash
 swift-doc <config.toml>
-swift-doc <project-folder>   # auto-picks swift-doc.toml (or the folder's only .toml)
+swift-doc <project-folder>   # uses the folder's single top-level .toml
 ```
 
-On Windows, drag a `swift-doc.toml` (or the folder holding it) onto `swift-doc.exe`
-for the same result.
+On Windows, drag a `swift-doc.toml` — or its folder, when it is the only `.toml`
+inside — onto `swift-doc.exe` for the same result.
 The config file carries every option. Relative paths (`root_dir`,
 `output_folder`, `cache_dir`) resolve against the config file's directory,
 and `analyse_dirs` entries resolve against `root_dir`.

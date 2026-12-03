@@ -22,15 +22,11 @@ Usage:
   swift-doc <config.toml>
   swift-doc <project-folder>
 
-Passing a folder auto-picks its config: swift-doc.toml wins, otherwise a
-single .toml at the top level of the folder is used.
+Passing a folder uses its single top-level .toml as the config.
 The TOML config selects the document type via its ``type`` key and carries
 every option; there are no CLI flags. Relative paths in the config resolve
 against the config file's directory, so drag-and-drop onto the exe works.
 """
-
-# Conventional config filename for folder auto-discovery.
-DEFAULT_CONFIG_NAME = "swift-doc.toml"
 
 # Doctype dispatch table: each package exposes run(config_path, raw_config).
 # Order of keys defines the order listed in the unknown-type error.
@@ -49,13 +45,9 @@ def _usage_error(message: str) -> None:
 def _discover_config(folder: str) -> str:
     """Pick the config TOML at the first level of a dragged-in *folder*.
 
-    ``DEFAULT_CONFIG_NAME`` wins outright; otherwise the folder's only
-    ``.toml`` file is used. Zero or several ambiguous candidates fail
-    with a friendly message.
+    The folder must hold exactly one ``.toml`` file; zero or several
+    fail with a friendly message.
     """
-    preferred = os.path.join(folder, DEFAULT_CONFIG_NAME)
-    if os.path.isfile(preferred):
-        return preferred
     candidates = sorted(
         name for name in os.listdir(folder)
         if name.lower().endswith(".toml") and os.path.isfile(os.path.join(folder, name))
@@ -63,10 +55,10 @@ def _discover_config(folder: str) -> str:
     if len(candidates) == 1:
         return os.path.join(folder, candidates[0])
     if not candidates:
-        fail(f"no .toml config found in folder: {folder} (expected {DEFAULT_CONFIG_NAME})")
+        fail(f"no .toml config found in folder: {folder}")
     fail(
         f"multiple .toml configs in folder: {folder}"
-        f" - name one '{DEFAULT_CONFIG_NAME}' or drag the config file itself"
+        " - drag the config file itself"
         f" (found: {', '.join(candidates)})"
     )
 
