@@ -2,7 +2,7 @@ import os
 import json
 import pytest
 
-from parsers.c.functions import (
+from moduledesign.parsers.c.functions import (
     find_parameters,
     find_return_statements,
     preprocess_c_code,
@@ -19,7 +19,7 @@ from parsers.c.functions import (
     _augment_functions_from_raw_source,
     extract_functions_from_c_file,
 )
-from parsers.common import (
+from moduledesign.parsers.common import (
     load_previous_function_cache,
     write_function_cache,
     prepare_function_metadata,
@@ -49,7 +49,7 @@ def find_first_function_node(root_node, name):
         if node.type == "function_definition":
             declarator = node.child_by_field_name("declarator")
             if declarator:
-                from core.utils import find_identifier, get_node_text
+                from shared.utils import find_identifier, get_node_text
                 ident = find_identifier(declarator)
                 if ident and get_node_text(ident) == name:
                     return node

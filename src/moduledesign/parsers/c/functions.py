@@ -15,8 +15,8 @@ import logging
 import chardet
 import tree_sitter_c
 from tree_sitter import Language, Parser
-from core.utils import get_node_text, find_identifier, highlight_message, collect_source_files, filter_source_files_by_analyse_dirs
-from parsers.common import (
+from shared.utils import get_node_text, find_identifier, highlight_message, collect_source_files, filter_source_files_by_analyse_dirs
+from moduledesign.parsers.common import (
     load_previous_function_cache,
     write_function_cache,
     prepare_function_metadata,

@@ -8,7 +8,7 @@ A generator package must export:
     generate_appendix(types_data, output_path, **kwargs) -> None
 """
 
-from generators import docx, markdown
+from moduledesign.generators import docx, markdown
 
 _GENERATORS = {
     "markdown": markdown,

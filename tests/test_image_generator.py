@@ -2,7 +2,7 @@ import os
 import json
 import pytest
 
-from generators.images import (
+from moduledesign.generators.images import (
     estimate_text_units,
     get_box_width,
     get_box_height,

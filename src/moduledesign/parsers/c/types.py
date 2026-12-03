@@ -7,8 +7,8 @@ import os
 import re
 import json
 import logging
-from core.utils import decode_file, highlight_message, collect_source_files
-from parsers.common import (
+from shared.utils import decode_file, highlight_message, collect_source_files
+from moduledesign.parsers.common import (
     load_previous_type_cache,
     write_types_cache,
     enrich_type_definition,

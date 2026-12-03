@@ -5,7 +5,7 @@ import tempfile
 import pytest
 from unittest.mock import patch, MagicMock
 
-from core.utils import (
+from shared.utils import (
     get_default_cache_dir,
     decode_file,
     get_node_text,

@@ -6,7 +6,7 @@ from textwrap import dedent
 import httpx
 from openai import OpenAI
 
-from config.manager import get_missing_ai_keys, resolve_ai_config, load_ai_call_params
+from shared.manager import get_missing_ai_keys, resolve_ai_config, load_ai_call_params
 
 
 logger = logging.getLogger(__name__)

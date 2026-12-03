@@ -5,11 +5,11 @@ import zlib
 import pytest
 from docx import Document
 
-from generators.docx.functions import (
+from moduledesign.generators.docx.functions import (
     generate_function_docx,
     generate_function_docx_by_file,
 )
-from generators.docx.appendix import generate_appendix_docx
+from moduledesign.generators.docx.appendix import generate_appendix_docx
 
 
 def _minimal_png():

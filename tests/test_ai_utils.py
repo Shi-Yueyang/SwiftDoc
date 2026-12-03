@@ -3,7 +3,7 @@ import json
 import pytest
 from unittest.mock import patch, MagicMock
 
-from core.ai import (
+from shared.ai import (
     ai_prompt_for_type,
     ai_prompt_for_function,
     call_ai,
@@ -129,8 +129,8 @@ class TestGetAiCallParams:
             call_count[0] += 1
             return {"temperature": 1.0, "max_tokens": 800, "retry_count": 1}
 
-        monkeypatch.setattr("core.ai.load_ai_call_params", mock_load)
-        import core.ai as ai_utils
+        monkeypatch.setattr("shared.ai.load_ai_call_params", mock_load)
+        import shared.ai as ai_utils
 
         ai_utils._cached_call_params = None
         get_ai_call_params()
@@ -143,7 +143,7 @@ class TestCallAi:
         assert AI_FAILED == "ai failed"
 
     def test_returns_ai_failed_when_get_client_raises(self, monkeypatch):
-        monkeypatch.setattr("core.ai._get_client", MagicMock(side_effect=RuntimeError("config incomplete")))
+        monkeypatch.setattr("shared.ai._get_client", MagicMock(side_effect=RuntimeError("config incomplete")))
         result = call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=0)
         assert result == AI_FAILED
 
@@ -154,7 +154,7 @@ class TestCallAi:
         mock_response = MagicMock()
         mock_response.choices = [mock_choice]
         mock_client.chat.completions.create.return_value = mock_response
-        monkeypatch.setattr("core.ai._get_client", lambda: (mock_client, "test-model"))
+        monkeypatch.setattr("shared.ai._get_client", lambda: (mock_client, "test-model"))
         result = call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=0)
         assert result == "This is the AI response"
 
@@ -171,8 +171,8 @@ class TestCallAi:
         mock_response_valid.choices = [mock_choice_valid]
 
         mock_client.chat.completions.create.side_effect = [mock_response_empty, mock_response_valid]
-        monkeypatch.setattr("core.ai._get_client", lambda: (mock_client, "test-model"))
-        monkeypatch.setattr("core.ai.time.sleep", lambda s: None)
+        monkeypatch.setattr("shared.ai._get_client", lambda: (mock_client, "test-model"))
+        monkeypatch.setattr("shared.ai.time.sleep", lambda s: None)
         result = call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=1)
         assert result == "valid response"
 
@@ -180,22 +180,22 @@ class TestCallAi:
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = [Exception("API error"), MagicMock()]
         mock_client.chat.completions.create.side_effect = Exception("API error")
-        monkeypatch.setattr("core.ai._get_client", lambda: (mock_client, "test-model"))
-        monkeypatch.setattr("core.ai.time.sleep", lambda s: None)
+        monkeypatch.setattr("shared.ai._get_client", lambda: (mock_client, "test-model"))
+        monkeypatch.setattr("shared.ai.time.sleep", lambda s: None)
         result = call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=0)
         assert result == AI_FAILED
 
     def test_returns_ai_failed_after_all_retries_exhausted(self, monkeypatch):
         mock_client = MagicMock()
         mock_client.chat.completions.create.side_effect = Exception("persistent error")
-        monkeypatch.setattr("core.ai._get_client", lambda: (mock_client, "test-model"))
-        monkeypatch.setattr("core.ai.time.sleep", lambda s: None)
+        monkeypatch.setattr("shared.ai._get_client", lambda: (mock_client, "test-model"))
+        monkeypatch.setattr("shared.ai.time.sleep", lambda s: None)
         result = call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=0)
         assert result == AI_FAILED
 
     def test_doubles_tokens_on_retry(self, monkeypatch):
         """Verify max_tokens is doubled on retry via call_ai"""
-        ai_mod = importlib.import_module("core.ai")
+        ai_mod = importlib.import_module("shared.ai")
 
         mock_client = MagicMock()
         mock_choice = MagicMock()
@@ -203,8 +203,8 @@ class TestCallAi:
         mock_response = MagicMock()
         mock_response.choices = [mock_choice]
         mock_client.chat.completions.create.return_value = mock_response
-        monkeypatch.setattr("core.ai._get_client", lambda: (mock_client, "test-model"))
-        monkeypatch.setattr("core.ai.time.sleep", lambda s: None)
+        monkeypatch.setattr("shared.ai._get_client", lambda: (mock_client, "test-model"))
+        monkeypatch.setattr("shared.ai.time.sleep", lambda s: None)
 
         # Patch call_ai itself to track token doubling
         calls = []
@@ -214,10 +214,10 @@ class TestCallAi:
             calls.append((max_tokens, retry_count))
             return original(prompt, temperature, max_tokens, retry_count)
 
-        monkeypatch.setattr("core.ai.call_ai", tracking_call)
+        monkeypatch.setattr("shared.ai.call_ai", tracking_call)
 
         # Force AI_FAILED by making the retry also fail
-        monkeypatch.setattr("core.ai._get_client", lambda: MagicMock(side_effect=RuntimeError("no config")))
+        monkeypatch.setattr("shared.ai._get_client", lambda: MagicMock(side_effect=RuntimeError("no config")))
 
         ai_mod.call_ai("prompt", temperature=1.0, max_tokens=100, retry_count=2)
         assert calls[0] == (100, 2)

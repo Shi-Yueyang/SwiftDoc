@@ -2,7 +2,7 @@ import os
 import json
 import pytest
 
-from parsers.c.globals import (
+from moduledesign.parsers.c.globals import (
     collect_globals_from_c_file,
     collect_extern_from_h_file,
     extract_all_globals,

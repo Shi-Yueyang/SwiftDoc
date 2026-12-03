@@ -14,9 +14,9 @@ import threading
 from queue import Queue
 from concurrent.futures import ThreadPoolExecutor, as_completed
 
-from core.ai import ai_prompt_for_function, ai_prompt_for_type, call_ai_from_config, AI_FAILED
-from core.compare import compare_functions, compare_types
-from core.utils import build_cache_name, highlight_message
+from shared.ai import ai_prompt_for_function, ai_prompt_for_type, call_ai_from_config, AI_FAILED
+from moduledesign.compare import compare_functions, compare_types
+from shared.utils import build_cache_name, highlight_message
 
 logger = logging.getLogger(__name__)
 AI_RESULT_PREVIEW_CHARS = 24

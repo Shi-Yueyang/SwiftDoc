@@ -1,5 +1,5 @@
 import os
-from config.toml_config import load_toml, DEFAULT_CONFIG_TEMPLATE
+from moduledesign.toml_config import load_toml, DEFAULT_CONFIG_TEMPLATE
 
 
 class TestLoadToml:

@@ -7,6 +7,6 @@ provides:
     extract_functions(project_dir, output_json_path, types_data, global_vars, enable_ai) -> list[dict]
 """
 
-from parsers.c import CParser
+from moduledesign.parsers.c import CParser
 
 __all__ = ["CParser"]

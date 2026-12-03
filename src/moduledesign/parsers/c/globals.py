@@ -8,7 +8,7 @@ import logging
 import chardet
 import tree_sitter_c
 from tree_sitter import Language, Parser
-from core.utils import get_node_text, find_identifier, collect_source_files, filter_source_files_by_analyse_dirs
+from shared.utils import get_node_text, find_identifier, collect_source_files, filter_source_files_by_analyse_dirs
 
 
 logger = logging.getLogger(__name__)

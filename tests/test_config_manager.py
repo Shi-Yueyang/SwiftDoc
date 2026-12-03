@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from unittest.mock import patch, MagicMock, mock_open
 
-from config.manager import (
+from shared.manager import (
     get_config_path,
     load_user_config,
     load_ai_call_params,
@@ -214,13 +214,13 @@ class TestGetMissingAiKeys:
 class TestResolveAiConfig:
     def test_resolves_user_config(self, monkeypatch):
         mock_json = {"api_key": "test-key", "base_url": "https://test.com", "model_name": "test-model"}
-        monkeypatch.setattr("config.manager.load_user_config", lambda *a, **kw: (mock_json, "/fake/path"))
+        monkeypatch.setattr("shared.manager.load_user_config", lambda *a, **kw: (mock_json, "/fake/path"))
         config, details = resolve_ai_config()
         assert config["api_key"] == "test-key"
         assert details["config_path"] == "/fake/path"
 
     def test_resolves_empty_config(self, monkeypatch):
-        monkeypatch.setattr("config.manager.load_user_config", lambda *a, **kw: ({}, "/fake/path"))
+        monkeypatch.setattr("shared.manager.load_user_config", lambda *a, **kw: ({}, "/fake/path"))
         config, details = resolve_ai_config()
         assert config == {}
 

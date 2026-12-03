@@ -3,7 +3,7 @@ import re
 import logging
 from typing import Dict, Any, List, Tuple, Optional, Set
 
-from generators.common import generate_definition
+from moduledesign.generators.common import generate_definition
 
 
 logger = logging.getLogger(__name__)

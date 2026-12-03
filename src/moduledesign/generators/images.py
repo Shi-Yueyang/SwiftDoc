@@ -12,7 +12,7 @@ import platform
 
 from PIL import Image, ImageDraw, ImageFont
 
-from core.utils import iter_progress
+from shared.utils import iter_progress
 
 
 logger = logging.getLogger(__name__)

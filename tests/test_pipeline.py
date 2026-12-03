@@ -3,7 +3,7 @@ import json
 import tempfile
 import pytest
 
-from pipeline import (
+from moduledesign.pipeline import (
     build_analysis_paths,
     colorize_extract_phase_message,
     run_extract_phase,

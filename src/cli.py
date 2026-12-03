@@ -5,11 +5,11 @@ import os
 import sys
 from types import SimpleNamespace
 
-from config.manager import ensure_ai_config_interactive
-from config.toml_config import DEFAULT_CONFIG_NAME, load_toml
+from shared.manager import ensure_ai_config_interactive
+from moduledesign.toml_config import DEFAULT_CONFIG_NAME, load_toml
 from _version import VERSION
-from pipeline import run_extract_phase, run_docgen_phase
-from core.utils import get_default_cache_dir
+from moduledesign.pipeline import run_extract_phase, run_docgen_phase
+from shared.utils import get_default_cache_dir
 
 
 USAGE = f"""\

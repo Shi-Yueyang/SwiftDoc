@@ -8,8 +8,8 @@ from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.oxml import OxmlElement
 
-from core.utils import iter_progress
-from generators.common import normalize_function_for_doc, load_types, build_type_desc_map, _extract_base_type_name
+from shared.utils import iter_progress
+from moduledesign.generators.common import normalize_function_for_doc, load_types, build_type_desc_map, _extract_base_type_name
 
 logger = logging.getLogger(__name__)
 
@@ -289,7 +289,7 @@ def generate_function_docx_per_function(function_list, types_json, figures_dir, 
 
         # -- local type-ref renumbering --
         if embedded_global_reference:
-            from generators.common import build_embedded_type_refs
+            from moduledesign.generators.common import build_embedded_type_refs
             embedded_type_refs, embedded_ref_to_type = build_embedded_type_refs([raw_func], type_refs)
         else:
             embedded_type_refs = type_refs
@@ -302,7 +302,7 @@ def generate_function_docx_per_function(function_list, types_json, figures_dir, 
 
         # -- embedded appendix --
         if embedded_global_reference and embedded_ref_to_type:
-            from generators.docx.appendix import _add_embedded_appendix_docx
+            from moduledesign.generators.docx.appendix import _add_embedded_appendix_docx
             _add_embedded_appendix_docx(doc, type_defs, embedded_ref_to_type)
 
         safe_name = _sanitize_filename(fname)
@@ -324,7 +324,7 @@ def generate_function_docx_by_file(function_list, types_json, figures_dir, outpu
     for _, _, (file_path, funcs) in iter_progress(items, "Generating docx"):
         # -- local type-ref renumbering --
         if embedded_global_reference:
-            from generators.common import build_embedded_type_refs
+            from moduledesign.generators.common import build_embedded_type_refs
             embedded_type_refs, embedded_ref_to_type = build_embedded_type_refs(funcs, type_refs)
         else:
             embedded_type_refs = type_refs
@@ -345,7 +345,7 @@ def generate_function_docx_by_file(function_list, types_json, figures_dir, outpu
 
         # -- embedded appendix --
         if embedded_global_reference and embedded_ref_to_type:
-            from generators.docx.appendix import _add_embedded_appendix_docx
+            from moduledesign.generators.docx.appendix import _add_embedded_appendix_docx
             _add_embedded_appendix_docx(doc, type_defs, embedded_ref_to_type)
 
         safe_base = _sanitize_filename(base)

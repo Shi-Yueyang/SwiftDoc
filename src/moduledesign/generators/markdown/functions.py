@@ -2,8 +2,8 @@ import os
 import logging
 from collections import defaultdict
 
-from core.utils import iter_progress
-from generators.common import normalize_function_for_doc, load_types, build_type_desc_map, _extract_base_type_name
+from shared.utils import iter_progress
+from moduledesign.generators.common import normalize_function_for_doc, load_types, build_type_desc_map, _extract_base_type_name
 
 
 logger = logging.getLogger(__name__)
@@ -172,7 +172,7 @@ def generate_function_md_per_function(function_list, types_json, figures_dir, ou
 
         # -- embedded type-ref renumbering --
         if embedded_global_reference:
-            from generators.common import build_embedded_type_refs
+            from moduledesign.generators.common import build_embedded_type_refs
             embedded_type_refs, embedded_ref_to_type = build_embedded_type_refs([raw_func], type_refs)
         else:
             embedded_type_refs = type_refs
@@ -185,7 +185,7 @@ def generate_function_md_per_function(function_list, types_json, figures_dir, ou
 
         # -- embedded appendix --
         if embedded_global_reference and embedded_ref_to_type:
-            from generators.markdown.appendix import generate_embedded_appendix_md
+            from moduledesign.generators.markdown.appendix import generate_embedded_appendix_md
             lines += generate_embedded_appendix_md(type_defs, embedded_ref_to_type)
 
         safe_name = fname.replace("\\", "_").replace("/", "_").replace(":", "_")
@@ -209,7 +209,7 @@ def generate_function_md_by_file(function_list, types_json, figures_dir, output_
     for _, _, (file_path, funcs) in iter_progress(items, "Generating markdown"):
         # -- local type-ref renumbering --
         if embedded_global_reference:
-            from generators.common import build_embedded_type_refs
+            from moduledesign.generators.common import build_embedded_type_refs
             embedded_type_refs, embedded_ref_to_type = build_embedded_type_refs(funcs, type_refs)
         else:
             embedded_type_refs = type_refs
@@ -230,7 +230,7 @@ def generate_function_md_by_file(function_list, types_json, figures_dir, output_
 
         # -- embedded appendix --
         if embedded_global_reference and embedded_ref_to_type:
-            from generators.markdown.appendix import generate_embedded_appendix_md
+            from moduledesign.generators.markdown.appendix import generate_embedded_appendix_md
             lines += generate_embedded_appendix_md(type_defs, embedded_ref_to_type)
 
         with open(os.path.join(output_dir, f"{safe_base}.md"), "w", encoding="utf-8") as f:

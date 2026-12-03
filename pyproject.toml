@@ -25,6 +25,6 @@ swift-doc = "cli:main"
 
 [tool.setuptools]
 package-dir = {"" = "src"}
-py-modules = ["cli", "pipeline"]
+py-modules = ["cli", "_version"]
 [tool.setuptools.packages.find]
 where = ["src"]

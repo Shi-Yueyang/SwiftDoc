@@ -1,7 +1,7 @@
-from parsers.types import GlobalVar, TypesData, FuncDef
-from parsers.c.globals import extract_all_globals
-from parsers.c.types import scan_project_types, refresh_type_definitions
-from parsers.c.functions import scan_all_functions, refresh_functions
+from moduledesign.parsers.types import GlobalVar, TypesData, FuncDef
+from moduledesign.parsers.c.globals import extract_all_globals
+from moduledesign.parsers.c.types import scan_project_types, refresh_type_definitions
+from moduledesign.parsers.c.functions import scan_all_functions, refresh_functions
 
 
 class CParser:

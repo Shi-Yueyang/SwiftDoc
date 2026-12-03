@@ -7,7 +7,7 @@ from docx import Document
 from docx.shared import Inches, Pt, Cm
 from docx.oxml.ns import qn
 
-from generators.common import generate_definition
+from moduledesign.generators.common import generate_definition
 
 logger = logging.getLogger(__name__)
 
