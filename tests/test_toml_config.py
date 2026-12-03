@@ -41,8 +41,8 @@ class TestLoadToml:
         assert config["verbose"] is None
         assert config["cache_dir"] is None
         assert config["analyse_dirs"] is None
-        # type defaults to the single supported document type
-        assert config["type"] == "moduledesign"
+        # type has no default: it must be provided by the config file
+        assert config["type"] is None
 
 
 class TestDefaultTemplate:

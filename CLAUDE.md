@@ -8,7 +8,7 @@ See [README.md](README.md) for build, test, and CLI commands.
 
 ## Architecture
 
-**Vertical slices by document type.** `cli.py` is a thin dispatcher: it pre-reads the raw TOML, configures logging from the top-level `verbose` key, routes the top-level `type` key through `cli.py:_DOC_MODULES` (`moduledesign` | `archdesign`, default `moduledesign`), turns `NotImplementedError` from a doctype into a friendly failure, and owns folder auto-discovery (`cli.py:_discover_config()`). Each doctype package owns its config schema, validation, and pipeline; **the two slices never import each other**. Dependency direction: `cli → {moduledesign, archdesign} → shared → third-party`.
+**Vertical slices by document type.** `cli.py` is a thin dispatcher: it pre-reads the raw TOML, configures logging from the top-level `verbose` key, routes the **required** top-level `type` key (`moduledesign` | `archdesign` — no default; a missing `type` fails with a friendly error) through `cli.py:_DOC_MODULES`, turns `NotImplementedError` from a doctype into a friendly failure, and owns folder auto-discovery (`cli.py:_discover_config()`). Each doctype package owns its config schema, validation, and pipeline; **the two slices never import each other**. Dependency direction: `cli → {moduledesign, archdesign} → shared → third-party`.
 
 - `shared/` — cross-doctype infrastructure only: `utils.py` (cache dir/naming, encoding detection, `fail()` = the Error/exit-1 convention), `ai.py` (OpenAI enrichment), `manager.py` (AI credential store; lives with `ai.py` because `ai.py` imports it).
 - `moduledesign/` — the shipped doc type. `runner.py` owns its schema (`run(config_path, raw_config)` entry point, `_DEFAULTS`, `_CHOICES` validation, path resolution, AI onboarding trigger).

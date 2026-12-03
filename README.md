@@ -36,7 +36,7 @@ example at [`examples/c/swift-doc.toml`](examples/c/swift-doc.toml).
 
 ### Document types
 
-The config's `type` key selects the document:
+The config's required `type` key selects the document:
 
 - **`moduledesign`** (default) — the shipped document: a design doc per
   function/file with call graphs and a type appendix.
@@ -48,7 +48,7 @@ The config's `type` key selects the document:
 
 | Key | Default | Description |
 |---|---|---|
-| `type` | `moduledesign` | Document type: `moduledesign` (shipped) or `archdesign` (scaffold) |
+| `type` | *required* | Document type: `moduledesign` (shipped) or `archdesign` (scaffold) |
 | `root_dir` | *required* | Project root to analyze |
 | `analyse_dirs` | `[root_dir]` | Subset of directories/files to generate docs for |
 | `cache_dir` | platform cache | Intermediate JSON directory |

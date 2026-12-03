@@ -38,11 +38,15 @@ class TestDispatch:
         dispatch(cfg)
         assert seen == [(cfg, "moduledesign")]
 
-    def test_missing_type_key_defaults_to_moduledesign(self, tmp_path, captured_phases):
+    def test_missing_type_key_fails(self, tmp_path, captured_phases, capsys):
         proj, cfg_dir = make_project(tmp_path)
         cfg = write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
-        dispatch(cfg)
-        assert "extract" in captured_phases
+        with pytest.raises(SystemExit) as exc:
+            dispatch(cfg)
+        assert exc.value.code == 1
+        captured = capsys.readouterr().err
+        assert "type is required" in captured
+        assert "moduledesign" in captured and "archdesign" in captured
 
     def test_unknown_document_type_errors(self, tmp_path, captured_phases, capsys):
         proj, cfg_dir = make_project(tmp_path)
@@ -61,13 +65,13 @@ class TestDispatch:
 
     def test_verbose_toml_key_drives_logging(self, tmp_path, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
-        cfg = write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\nverbose = true\n')
+        cfg = write_config(cfg_dir, f'type = "moduledesign"\nroot_dir = {json.dumps(str(proj))}\nverbose = true\n')
         dispatch(cfg)
         assert captured_phases["verbose"] is True
 
     def test_verbose_defaults_to_false(self, tmp_path, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
-        cfg = write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
+        cfg = write_config(cfg_dir, f'type = "moduledesign"\nroot_dir = {json.dumps(str(proj))}\n')
         dispatch(cfg)
         assert captured_phases["verbose"] is False
 
@@ -110,7 +114,8 @@ class TestUsage:
     def test_toml_extension_is_case_insensitive(self, tmp_path, monkeypatch, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
         cfg = cfg_dir / "SWIFT-DOC.TOML"
-        cfg.write_text(f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
+        cfg.write_text(
+            f'type = "moduledesign"\nroot_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
         monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg)])
         main()
         assert "extract" in captured_phases
@@ -124,7 +129,7 @@ class TestUsage:
 
     def test_folder_argument_finds_swift_doc_toml(self, tmp_path, monkeypatch, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
-        write_config(cfg_dir, f'root_dir = {json.dumps(str(proj))}\n')
+        write_config(cfg_dir, f'type = "moduledesign"\nroot_dir = {json.dumps(str(proj))}\n')
         monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
         main()
         assert "extract" in captured_phases
@@ -132,7 +137,7 @@ class TestUsage:
     def test_folder_argument_picks_single_other_toml(self, tmp_path, monkeypatch, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
         (cfg_dir / "custom.toml").write_text(
-            f'root_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
+            f'type = "moduledesign"\nroot_dir = {json.dumps(str(proj))}\n', encoding="utf-8")
         monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg_dir)])
         main()
         assert "extract" in captured_phases
@@ -189,6 +194,7 @@ class TestEndToEnd:
         cfg = tmp_path / "swift-doc.toml"
         cfg.write_text(
             "\n".join([
+                'type = "moduledesign"',
                 f'root_dir = "{proj.name}"',
                 'format = "markdown"',
                 'style = "table"',

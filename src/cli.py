@@ -23,9 +23,10 @@ Usage:
   swift-doc <project-folder>
 
 Passing a folder uses its single top-level .toml as the config.
-The TOML config selects the document type via its ``type`` key and carries
-every option; there are no CLI flags. Relative paths in the config resolve
-against the config file's directory, so drag-and-drop onto the exe works.
+The TOML config carries every option and must declare its document type
+via the required ``type`` key; there are no CLI flags. Relative paths in
+the config resolve against the config file's directory, so drag-and-drop
+onto the exe works.
 """
 
 # Doctype dispatch table: each package exposes run(config_path, raw_config).
@@ -34,7 +35,6 @@ _DOC_MODULES = {
     "moduledesign": moduledesign,
     "archdesign": archdesign,
 }
-DEFAULT_DOC_TYPE = "moduledesign"
 
 
 def _usage_error(message: str) -> None:
@@ -93,7 +93,9 @@ def dispatch(config_path: str) -> None:
     raw_config = _read_raw_config(config_path)
     configure_logging(verbose=bool(raw_config.get("verbose")))
 
-    doc_type = raw_config.get("type") or DEFAULT_DOC_TYPE
+    doc_type = raw_config.get("type")
+    if not doc_type:
+        fail(f"type is required in {config_path} (supported: {', '.join(_DOC_MODULES)})")
     module = _DOC_MODULES.get(doc_type)
     if module is None:
         fail(

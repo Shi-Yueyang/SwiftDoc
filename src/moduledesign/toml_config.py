@@ -33,7 +33,7 @@ DEFAULT_CONFIG_TEMPLATE = '''\
 # file's directory; analyse_dirs entries resolve against root_dir.
 # Uncomment and modify fields as needed; omitted fields use the defaults shown.
 
-type = "moduledesign"       # document type: "moduledesign"
+type = "moduledesign"       # document type (required): "moduledesign" | "archdesign"
 root_dir = "."              # project root to analyze
 
 # --- Output options ---
@@ -116,10 +116,6 @@ def load_toml(path: str) -> dict:
         if val is not None and not isinstance(val, str) and key not in ("analyse_dirs", "verbose"):
             val = str(val)
         config[key] = val
-
-    # type defaults to "moduledesign" for backward compat
-    if config.get("type") is None:
-        config["type"] = "moduledesign"
 
     # analyse_dirs can be a list of strings
     config["analyse_dirs"] = raw.get("analyse_dirs")
