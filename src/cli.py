@@ -9,6 +9,7 @@ if sys.version_info >= (3, 11):
 else:
     import tomli as tomllib
 
+import archdesign
 import moduledesign
 from _version import VERSION
 from shared.utils import fail
@@ -35,6 +36,7 @@ DEFAULT_CONFIG_NAME = "swift-doc.toml"
 # Order of keys defines the order listed in the unknown-type error.
 _DOC_MODULES = {
     "moduledesign": moduledesign,
+    "archdesign": archdesign,
 }
 DEFAULT_DOC_TYPE = "moduledesign"
 

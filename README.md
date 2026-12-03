@@ -34,10 +34,21 @@ and `analyse_dirs` entries resolve against `root_dir`.
 Start from the template config in the release bundle, or from the worked
 example at [`examples/c/swift-doc.toml`](examples/c/swift-doc.toml).
 
+### Document types
+
+The config's `type` key selects the document:
+
+- **`moduledesign`** (default) — the shipped document: a design doc per
+  function/file with call graphs and a type appendix.
+- **`archdesign`** — scaffold: the config is parsed and validated, but
+  generation reports a friendly "not implemented yet" until the document
+  shape is specced.
+
 ## Project Configuration (`swift-doc.toml`)
 
 | Key | Default | Description |
 |---|---|---|
+| `type` | `moduledesign` | Document type: `moduledesign` (shipped) or `archdesign` (scaffold) |
 | `root_dir` | *required* | Project root to analyze |
 | `analyse_dirs` | `[root_dir]` | Subset of directories/files to generate docs for |
 | `cache_dir` | platform cache | Intermediate JSON directory |
