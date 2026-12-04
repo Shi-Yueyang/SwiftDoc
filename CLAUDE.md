@@ -10,41 +10,41 @@ See [README.md](README.md) for build, test, and CLI commands.
 
 **Vertical slices by document type.** `cli.py` is a thin dispatcher: it pre-reads the raw TOML, configures logging from the top-level `verbose` key, routes the **required** top-level `type` key (`moduledesign` | `archdesign` — no default; a missing `type` fails with a friendly error) through `cli.py:_DOC_MODULES`, turns `NotImplementedError` from a doctype into a friendly failure, and owns folder auto-discovery (`cli.py:_discover_config()`). Each doctype package owns its config schema, validation, and pipeline; **the two slices never import each other**. Dependency direction: `cli → {moduledesign, archdesign} → shared → third-party`.
 
-- `shared/` — cross-doctype infrastructure only: `utils.py` (cache dir/naming, encoding detection, `fail()` = the Error/exit-1 convention), `ai.py` (OpenAI enrichment), `manager.py` (AI credential store; lives with `ai.py` because `ai.py` imports it).
-- `moduledesign/` — the shipped doc type. `runner.py` owns its schema (`run(config_path, raw_config)` entry point, `_DEFAULTS`, `_CHOICES` validation, path resolution, AI onboarding trigger).
+- `shared/` — cross-doctype infrastructure only: `utils.py` (cache dir/naming, encoding detection, `fail()` = the Error/exit-1 convention), `ai.py` (OpenAI SDK calls + prompt crafting), `manager.py` (AI credential store; lives with `ai.py` because `ai.py` imports it), `parser/` (pure C extraction, no AI/cache writes), `models.py` (canonical TypedDict cache shapes), `cache.py` (atomic cache JSON I/O), `compare.py` (generic change detection), `images.py` (Pillow call-graph PNG rendering).
+- `moduledesign/` — the shipped doc type. `runner.py` owns its schema (`run(config_path, raw_config)` entry point, `_DEFAULTS`, `_CHOICES` validation, path resolution, AI onboarding trigger); `enrich.py` owns the slice's AI-refresh policy (per-function description prompts, change-gated re-runs, rename `desc_fields`).
 
 **Two-phase pipeline** (`moduledesign/pipeline.py`):
 
 1. **Extract phase** (`run_extract_phase`): Walks the source tree, parses source files with tree-sitter, extracts globals/types/functions, optionally enriches with AI descriptions, and writes JSON caches to the cache dir. Cache stores COMPLETE data — no filtering here.
 2. **Docgen phase** (`run_docgen_phase`): Reads cached JSON, filters functions by `analyse_dirs`, applies `ignore_calls`/`ignore_types` filtering at docgen time (cache stays untainted), generates docs and call-graph PNGs.
 
-- `archdesign/` — scaffold doc type, fully standalone (imports only `shared/` + stdlib): `config.py` placeholder schema (rejects unknown keys; `[views]` table with `FUNCTION`/`INTERFACE`/`UTILITIES`), `pipeline.run()` raises `NotImplementedError` until the document shape is specced.
+- `archdesign/` — scaffold doc type, fully standalone (imports only `shared/` + stdlib): `config.py` placeholder schema (rejects unknown keys; `[views]` table with `FUNCTION`/`INTERFACE`/`UTILITIES`), `pipeline.run()` raises `NotImplementedError` until implemented. **The agreed design (entrance-list-driven pipeline, config v2 dropping `[views]`, cache shapes, migration plan) lives in [docs/archdesign-pipeline.md](docs/archdesign-pipeline.md).**
 
-**Parsers** (`moduledesign/parsers/`): swift-doc is C-only. `CParser` (`moduledesign/parsers/c/`, re-exported from `moduledesign/parsers/__init__.py`) provides `extract_functions()`, `extract_globals()`, and `extract_types()`; `run_extract_phase` instantiates it directly. There is no language registry or `--lang` flag.
+**Parser** (`shared/parser/`): swift-doc is C-only — the package is flat and language-naming-free. It exposes pure extraction: `scan_all_functions()`, `extract_all_globals()`, `scan_project_types()` (re-exported from `shared/parser/__init__.py`). No facade class: each slice pairs these scans with its own enrichment (`moduledesign/pipeline.py` calls `shared.parser` scans + `moduledesign.enrich` refreshes directly). There is no language registry or `--lang` flag.
 
 **Generator plugin system** (`moduledesign/generators/`): Supports `markdown` and `docx` formats (default: `docx`). Modules must export `generate_functions()` and `generate_appendix()`. Registered in `moduledesign/generators/__init__.py`.
 
 **AI integration** (`shared/ai.py`): Uses the OpenAI SDK (compatible with any OpenAI-compatible API). Prompts are crafted in `ai_prompt_for_function()` and `ai_prompt_for_type()`. Retry with doubling `max_tokens` on empty responses. The `AI_FAILED` sentinel (`"ai failed"`) marks unrecoverable failures.
 
-**C parsing** (`moduledesign/parsers/c/`): Three tree-sitter-based extractors:
+**C parsing** (`shared/parser/`): Three tree-sitter-based extractors:
 - `globals.py` — walks declarations outside functions, distinguishes static/extern/definition
 - `types.py` — regex-based extraction of typedefs/structs/unions/enums from `.h` files, with comment association
 - `functions.py` — parses `.c` files for function definitions, resolves parameter types, pointer parameter directions (in/out/in out), global variable reads/writes (with direction), return types, and call relationships; builds `called_by` cross-references. Before parsing, `preprocess_c_code` collapses each `#if/#elif/#else` chain to **exactly one** surviving branch (tracking a per-level "chain taken" flag — an earlier bug kept every odd branch and leaked inactive variant `return`s into function analysis); `#ifdef`/`#ifndef` test user `defines` **plus names `#define`d in the file itself**; unknown identifiers in `#if` evaluate to 0 (C semantics, so `#if 0` drops); unresolvable expressions keep the first branch only. `find_return_statements` takes the statement's named child (not text replace) and dedupes distinct expressions in source order — bare `return;` yields nothing. Hardcoded call filter: `_IGNORED_CALLS = {"memcpy", "memset"}`. Each function also gets `conditional_macros` — the feature-flag names (`#ifdef`/`#ifndef`/`#if defined()`) that apply to it, attributed two ways by `_augment_functions_from_raw_source`: directives whose line falls inside the function's own raw-source range, **and** directives guarding a region that *encloses* the function (`_scan_conditional_regions`), so a file-wide `#ifdef … #endif` above the first function still lands on every function it wraps.
 
-**Change detection** (`moduledesign/compare.py`): `compare_functions()` and `compare_types()` diff fresh extractions against cached data using `normalized_body` (whitespace-stripped) or structural type keys. Only changed items trigger AI re-runs. Supports rename detection by matching bodies/structures across added/removed sets.
+**Change detection** (`shared/compare.py`): `compare_functions(old, new, desc_fields)` and `compare_types(old, new, desc_fields)` diff fresh extractions against cached data using `normalized_body` (whitespace-stripped) or structural type keys. Only changed items trigger AI re-runs. Rename detection matches bodies/structures across added/removed sets; **which** description fields a rename carries over is slice policy — `desc_fields` defaults to `()` (detect but transfer nothing); moduledesign passes `_FUNC_DESC_FIELDS`/`_TYPE_DESC_FIELDS` from `moduledesign/enrich.py`.
 
 **Config**:
 - `shared/manager.py` — AI config stored per-platform in `swift-doc/config.json` (Windows: `%APPDATA%\swift-doc\`, macOS: `~/Library/Application Support/swift-doc/`, Linux: `~/.config/swift-doc/`). Required keys: `api_key`, `base_url`, `model_name`. Optional: `temperature` (default 1.0), `max_tokens` (default 800), `retry_count` (default 1). `STATE_DIR` is the config directory path. `APP_DIR_NAME = "swift-doc"`.
 - `moduledesign/toml_config.py` — moduledesign's TOML schema. `load_toml(path)` parses a config file into a flat dict; `DEFAULT_CONFIG_TEMPLATE` is the documented template shipped in the Windows release artifact. AI config for `ai = "on"` comes from `shared/manager.py` (per-user `config.json`); first run with `ai = "on"` triggers interactive onboarding via `ensure_ai_config_interactive()` — there is no separate config CLI command.
 - `archdesign/config.py` — standalone placeholder schema with its own `load_toml` (rejects unknown keys and misrouted `type` values) + `ARCHDESIGN_CONFIG_TEMPLATE`.
 
-**Call-graph rendering** (`moduledesign/generators/images.py`): `style` TOML option:
+**Call-graph rendering** (`shared/images.py`, called from `moduledesign/generators/`): `style` TOML option:
 - `"plain"` (default) — Pillow-rendered black/white, no shadows, sharp edges, thin lines
 - `"table"` — embeds a two-column markdown/docx table (Callers | Callees) directly in the document. Self-calls are filtered out.
 
 Long function names use `_wrap_text()` (underscore-aware line breaking) instead of truncation. Cards auto-size to fit wrapped text. Self-calls are stripped from callers/callees lists at render time.
 
-**Data types** (`moduledesign/parsers/types.py`): TypedDict definitions for `GlobalVar`, `TypeDef`, `TypesData`, `FuncInput`, `FuncReturn`, `FuncDef` — these are the canonical shapes passed between parser, AI, compare, and generator modules.
+**Data types** (`shared/models.py`): TypedDict definitions for `GlobalVar`, `TypeDef`, `TypesData`, `FuncInput`, `FuncReturn`, `FuncDef` — these are the canonical shapes passed between parser, AI, compare, and generator modules.
 
 ## TOML Project Config (`swift-doc.toml`)
 
@@ -73,7 +73,7 @@ kinds = []
 - `[ignore] calls` — filters function names from `calls` lists (not `called_by`). Applied at **docgen time** — cache stores complete data.
 - `[ignore] types` — strips type names from `type_refs` and clears `type_ref` on global-variable inputs. Applied at **docgen time**.
 - `[ignore] kinds` — drops types whose `kind` field matches. C kinds: struct, union, enum, typedef. Default: empty (no filtering). Applied at **docgen time**.
-- Hardcoded baseline at extraction time: `_IGNORED_CALLS = {"memcpy", "memset"}` in `moduledesign/parsers/c/functions.py` — these are always filtered.
+- Hardcoded baseline at extraction time: `_IGNORED_CALLS = {"memcpy", "memset"}` in `shared/parser/functions.py` — these are always filtered.
 
 ## Key Conventions
 
@@ -101,7 +101,7 @@ kinds = []
 
 **No backward-compatibility cruft.** Don't keep dual-mode APIs (file-path vs. in-memory) when only one mode has callers. If a parameter or code path is dead, delete it. Single-purpose, clean signatures over "might be useful later" flexibility.
 
-**Use type annotations.** All new and modified Python code should include type annotations (PEP 484) on function signatures, method signatures, and module-level variables where the type isn't obvious. Use `from __future__ import annotations` when needed for forward references. Leverage standard library types (`list`, `dict`, `tuple`, `Optional`, `Union`) and TypedDict for structured data shapes already defined in `moduledesign/parsers/types.py`.
+**Use type annotations.** All new and modified Python code should include type annotations (PEP 484) on function signatures, method signatures, and module-level variables where the type isn't obvious. Use `from __future__ import annotations` when needed for forward references. Leverage standard library types (`list`, `dict`, `tuple`, `Optional`, `Union`) and TypedDict for structured data shapes already defined in `shared/models.py`.
 
 **tree-sitter node identity is unreliable.** `node is other` and `node == other` can both fail. Always compare `start_byte` positions.
 
