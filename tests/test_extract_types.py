@@ -2,16 +2,16 @@ import os
 import json
 import pytest
 
-from moduledesign.parsers.c.types import (
+from shared.parser.types import (
     collect_type_definitions_with_comments,
     scan_project_types,
 )
-from moduledesign.parsers.common import (
+from shared.cache import (
     load_previous_type_cache,
     write_types_cache,
-    is_missing_type_description,
-    AI_FAILED,
 )
+from moduledesign.enrich import is_missing_type_description
+from shared.ai import AI_FAILED
 
 
 class TestCollectTypeDefinitionsWithComments:

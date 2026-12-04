@@ -3,7 +3,7 @@ import os
 import json
 import pytest
 
-from moduledesign.compare import compare_functions, compare_types
+from shared.compare import compare_functions, compare_types
 
 
 class TestCompareFunctions:

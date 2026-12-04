@@ -8,14 +8,6 @@ import re
 import json
 import logging
 from shared.utils import decode_file, highlight_message, collect_source_files
-from moduledesign.parsers.common import (
-    load_previous_type_cache,
-    write_types_cache,
-    enrich_type_definition,
-    summarize_ai_result,
-    is_missing_type_description,
-    refresh_type_definitions,
-)
 
 logger = logging.getLogger(__name__)
 

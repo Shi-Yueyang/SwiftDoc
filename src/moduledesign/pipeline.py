@@ -6,7 +6,7 @@ import sys
 
 from moduledesign.parsers import CParser
 from moduledesign.generators import get_generator, get_format_extension
-from moduledesign.generators.images import generate_function_graphs
+from shared.images import generate_function_graphs
 from shared.utils import build_cache_name
 from _version import VERSION
 

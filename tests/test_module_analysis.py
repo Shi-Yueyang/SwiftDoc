@@ -2,7 +2,7 @@ import os
 import json
 import pytest
 
-from moduledesign.parsers.c.functions import (
+from shared.parser.functions import (
     find_parameters,
     find_return_statements,
     preprocess_c_code,
@@ -19,14 +19,16 @@ from moduledesign.parsers.c.functions import (
     _augment_functions_from_raw_source,
     extract_functions_from_c_file,
 )
-from moduledesign.parsers.common import (
+from shared.cache import (
     load_previous_function_cache,
     write_function_cache,
+)
+from moduledesign.enrich import (
     prepare_function_metadata,
     is_missing_algorithm_logic,
     summarize_ai_result,
-    AI_FAILED,
 )
+from shared.ai import AI_FAILED
 from tree_sitter import Language, Parser
 import tree_sitter_c
 

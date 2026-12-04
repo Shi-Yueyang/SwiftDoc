@@ -16,15 +16,6 @@ import chardet
 import tree_sitter_c
 from tree_sitter import Language, Parser
 from shared.utils import get_node_text, find_identifier, highlight_message, collect_source_files, filter_source_files_by_analyse_dirs
-from moduledesign.parsers.common import (
-    load_previous_function_cache,
-    write_function_cache,
-    prepare_function_metadata,
-    enrich_function_with_ai,
-    summarize_ai_result,
-    is_missing_algorithm_logic,
-    refresh_functions,
-)
 
 logger = logging.getLogger(__name__)
 
