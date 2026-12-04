@@ -1,17 +1,29 @@
 # archdesign Pipeline Design
 
-Status: **design agreed, not implemented** (`archdesign/pipeline.run()` still raises
-`NotImplementedError`). Sample config: `examples/ad-example-ato/archdesign.toml`.
+Status: **design agreed, pipeline not yet implemented** (`archdesign/pipeline.run()`
+raises `NotImplementedError`). The shared-layer groundwork it depends on is done:
+`shared/parser/`, `shared/models.py`, `shared/cache.py`, `shared/compare.py`,
+`shared/images.py`. Sample config: `examples/ad-example-ato/archdesign.toml`.
+Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
 ## Input model
 
 archdesign analyzes a C project **from a hand-curated list of entrance functions**.
-The user lists every entrance by name in the TOML; there is no entrance discovery.
-Everything the document contains is *derived* from that list by analysis.
+The user lists every entrance by name in the TOML; the analysis scope is exactly
+that list. Everything the document contains is derived from it.
 
-Terminology: **call site** = one textual call occurrence inside an entrance body;
-**callee** = the function being called. (Not "callings".) One callee may appear at
-several call sites; call sites are the stored unit, AI descriptions are per callee.
+Terminology — the **family model**: an entrance is a **father**; every function
+he calls directly is a **son**; one **call site** is one father→son edge, a
+textual call occurrence inside the father's body. archdesign documents one
+generation: who each father calls, under what condition, and what each son does.
+
+The family is a graph, not a tree, and the caches are shaped accordingly:
+- a son may have many fathers — call sites are the stored unit, one row per edge;
+- a son may himself be a father — docgen cross-references him by name join;
+- edges may loop (mutual recursion) — depth-1 analysis is inherently cycle-safe.
+
+AI descriptions attach to sons: one description per son, keyed to his identity,
+shared by every father that calls him.
 
 ## Config shape
 
@@ -29,22 +41,20 @@ entrances = [
     "SDMU_input_process",
     # ...
 ]
-
-# Optional, for #ifdef-annotated parsing (see "Preprocessor mode" below):
-# defines = ["PLATFORM_CVC_300C"]
 ```
 
 - Required: `root_dir`, non-empty `entrances`. Everything else defaulted.
-- `_TOP_LEVEL_KEYS` grows to `{type, root_dir, output_folder, verbose, entrances,
-  format, ai, defines}`.
-- The scaffold `[views]` table (FUNCTION/INTERFACE/UTILITIES) is **dropped** — those
-  were guessed section names from one project's folder layout. With entrances driving
-  the analysis, document sections come from the analysis itself, not from toggles.
-- Entrance names are assumed unique across the tree (they are `extern`-level).
-  No `[[entrances]]` tables, no file qualifiers — dead config for a guaranteed-
-  hand-listed scope. Failure modes, both `fail()`-friendly:
-  - name not in the function cache → "entrance X not found; did you mean …?"
-  - name defined in two translation units → error asking to rename/clarify.
+- Schema: `_TOP_LEVEL_KEYS = {type, root_dir, output_folder, verbose, entrances,
+  format, ai}`; unknown keys are rejected with the `fail()` convention. There
+  is no platform knob: the document is the full map, every build visible.
+- Document sections come from the analysis: one per entrance, in config order.
+- Entrance names are unique across the tree (they are `extern`-level), so plain
+  strings are the whole interface. Two validation outcomes, both `fail()`-friendly:
+  - name absent from the function cache → loud stderr warning
+    ("entrance X not found; did you mean …?"), a "not found" stub section in
+    the rendered document, and **exit 1** — visible in CI, never silently
+    missing from the doc;
+  - name defined in two translation units → `fail()` asking to clarify.
 
 ## Pipeline
 
@@ -54,83 +64,110 @@ config ─► extract ─► call-site guard analysis ─► resolve & AI enrich
 
 ### Stage 1 — Extract
 
-Walk `root_dir`, parse all `.c`/`.h` with tree-sitter, write the complete,
-unfiltered caches (functions with `calls`/`called_by`, globals, types) — same
-two-phase, cache-as-source-of-truth convention as moduledesign. Entrance names
-are validated against the function cache immediately after.
+Walk `root_dir`, parse all `.c`/`.h` with `shared/parser` in **record-guard mode**,
+cache the results (see Cache shapes). Entrance names are validated against the
+function cache immediately after.
 
-### Stage 2 — Call-site extraction with entry conditions
+### Stage 2 — Call-site guard analysis
 
-For each entrance's **own body only** (depth 1, no transitive BFS), enumerate every
-call expression and record its enclosing control-flow chain, innermost-out:
+For each entrance's **own body only** (depth 1 — the document covers one
+generation), enumerate every call expression and record its **macro guards**:
+the `#ifdef` / `#if` / `#elif` / `#else` chain enclosing it. The **enter
+condition** vocabulary in v1 is exactly:
 
-- `#ifdef` / `#if` / `#elif` / `#else` macro guards,
-- `if` / `else if` condition source text,
-- `switch` → the `case` label it sits under,
-- `for` / `while` → "in loop",
-- `else` → "negation of <cond>".
+```jsonc
+{ "always": true }                              // unconditional call
+{ "guards": ["PLATFORM_CVC_300C"] }             // #ifdef PLATFORM_CVC_300C
+{ "guards": ["!PLATFORM_EVC"] }                 // #ifndef PLATFORM_EVC
+{ "guards": ["defined(A) && !defined(B)"] }     // complex #if, kept as text
+```
 
-The composed **entry condition** is the conjunction, e.g.
-`PLATFORM_CVC_300C && mode == MODE_RUN && (in loop)`.
-Implemented as a tree-sitter ancestor walk over each call node inside the
-entrance's raw source range (sibling concept to `conditional_macros` /
-`_scan_conditional_regions` in moduledesign).
+`guards` is the directive's own condition text, conjuncted outermost-first and
+rendered verbatim — nothing in the pipeline evaluates it, so no structured
+polarity is stored; label, don't select. Implementation: a tree-sitter
+ancestor walk over each call node inside the father's raw source range — the
+call-site-level sibling of the function-level guard collection in
+`shared/parser` (`_scan_conditional_regions`). The same walk extends later
+with `if` condition text, `switch` `case`, and loop membership as condition
+kinds; v1 stops at preprocessor guards because that is how these entrances
+are actually written.
 
-**Preprocessor mode (key decision).** `preprocess_c_code` currently collapses each
-`#if` chain to exactly one surviving branch. archdesign must instead **keep all
-branches and record the guard as condition text**, so one document can show both
-the EVC and the CVC_300C call sites, each labeled with its macro. The shared parser
-thus needs a keep-all-branches/record-guard mode; moduledesign's collapse behavior
-stays untouched. (A per-platform `defines` re-run remains possible later; v1 is
-label-don't-select.)
+**Preprocessor mode (decided).** archdesign always parses in **record-guards
+mode**: every branch of each `#if/#elif/#else` chain survives the parse,
+labeled with its guard text, so one document shows both the EVC and the
+CVC_300C call sites, each attributed to its macro. One exception: provably-false
+branches (`#if 0`) are **dropped at extraction** — dead code is not
+architecture. This mode lives in `shared/parser` alongside moduledesign's
+collapse-to-one-branch mode (`preprocess_c_code`). Because there is no
+`defines` key, the parser never evaluates a macro condition on archdesign's
+behalf — it only reads and labels, so no platform state enters the pipeline.
 
 ### Stage 3 — Resolve + AI enrich
 
 - Each call site joins against the function cache on name → `(name, file)`,
-  signature. Unresolved callees (defined outside the analyzed tree) are marked
-  `external` but **kept in the table** — calling outside scope is architectural
+  signature. A son with no definition in the tree is marked `external` and
+  **kept as a row** — reaching outside the analyzed scope is architectural
   information.
-- AI runs **once per callee** (dedup call sites first), prompt: *"describe in ≤6
-  words what this function accomplishes from its caller's perspective"*.
-- Descriptions cache against the callee's `normalized_body` hash, so unchanged
-  callees never re-run AI (the `compare.py` trick).
+- AI runs **once per son** (dedup by identity before the batch), prompt:
+  *"describe in ≤6 words what this function accomplishes from its father's
+  perspective"*.
+- Descriptions are cached against the son's `body_md5` (hash of his
+  `normalized_body` at describe time), so unchanged sons are never re-described
+  (the change-gated reuse pattern of `shared/compare.py`).
 
 ### Stage 4 — Docgen
 
 One document; one section per entrance, **in config order**. Rows stay in
-**source order** (the call sequence is part of the architecture: init before proc,
-input before output); platform grouping is shown via the condition column, not by
-reordering. Per-entrance table:
+**source order** — the call sequence is part of the architecture (init before
+proc, input before output); platform grouping reads out of the condition column.
+Per-entrance table:
 
-| Entry condition | Call | What it does |
+| Enter condition | Son (called) | What it does |
 |---|---|---|
 | `always` | `Safety_layer_initialize()` | init safety layer state |
+| `PLATFORM_EVC` | `Interface_adapter_evc_atp_msg_input_prepare()` | pack EVC ATP messages |
 | `PLATFORM_CVC_300C` | `Other_app_msg_read()` | read platform app messages |
-| `mode == RUN` | `Safety_process_check_timer()` | poll safety watchdog timer |
 
-An entrance that is itself called by another listed entrance renders as a
-**cross-reference row** ("→ also documented as entrance #4") rather than a
-re-analysis.
+A son who is a listed entrance elsewhere renders as a **cross-reference row**
+("→ documented as entrance #4"): one description, one section, joined by name at
+render time. Call-graph PNGs per father are optional, via `shared/images.py`.
 
-## Cache shape (per entrance)
+## Cache shapes
 
-```json
-{
-  "entrance": "tsrs_manager_wireless_input",
-  "file": "INTERFACE/TSRS/tsrs_manager.c",
-  "call_sites": [
-    {"callee": "Safety_layer_initialize", "file": "...", "line": 41,
-     "condition": {"always": true},
-     "ai_desc": "initialize safety layer state"},
-    {"callee": "Other_app_msg_read", "file": null, "line": 47,
-     "condition": {"macros": ["PLATFORM_CVC_300C"]},
-     "ai_desc": "read platform app messages"}
-  ]
-}
-```
+Flat files directly in the shared cache dir, one name format:
+`{projkey}_archdesign_{kind}.json`, `projkey` from
+`build_cache_name(project_root, doctype)`. The doctype in the filename is the
+isolation boundary: record-guard-mode bytes and collapse-mode bytes for one
+project never share a file.
 
-Convention holds: the cache stores complete, raw call sites and conditions;
+Freshness is carried as readable data and checked at load by direct comparison:
+every file has `"version"`, and `fathers.json`'s father-name sequence is
+compared against the current config — any mismatch → recompute. The one hash in
+the design is `body_md5` per son record in `sons.json`: the fingerprint of the
+body that was described, compared against the functions cache at enrich time.
+
+| File | Contents | Lifetime |
+|---|---|---|
+| `…_archdesign_functions.json` | record-guard extraction index: name, file, signature, `calls`, `normalized_body` — `called_by` and function-level `conditional_macros` are absent because depth-1 stages read neither. Entrances are validated and sons resolved against it | project only |
+| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, each with `"son"`, his `"file"` (null → external), and enter `condition` (`always` \| `guards[]`); header `version` | re-validated vs config on load |
+| `…_archdesign_sons.json` | `"sons"` map keyed `name\|file` → `{body_md5, ai_desc}` | survives entrance-list edits; `body_md5` handles staleness |
+
+Conventions: the cache stores complete, raw call sites and conditions;
 filtering, platform emphasis, and formatting happen at docgen time only.
+At depth 1, globals and types are parser-internal inputs — extraction reads
+them, nothing renders them, so they stay in memory.
+
+## Change detection policy
+
+Composed from shared primitives, per run:
+
+1. `entrances` name order vs the `fathers.json` records — any change re-runs
+   the analysis stage and rewrites the tables;
+2. `shared/compare.compare_functions` over the son set — only modified or added
+   sons trigger AI re-describes; renames transfer `ai_desc` (archdesign passes
+   `("ai_desc",)` as its `desc_fields`);
+3. call-site conditions are re-derived from cache data at docgen — cheap, no AI —
+   so `#ifdef` guard edits need no invalidation logic of their own.
 
 ## Package layout
 
@@ -138,63 +175,47 @@ Vertical slice, imports only `shared/` + stdlib, mirroring moduledesign:
 
 ```
 archdesign/
-  config.py       # v2 schema above (entrances required; [views] removed)
-  runner.py       # entry point run(config_path, raw_config): validation,
-                  # path resolution (paths relative to config dir), AI onboarding
-  extract.py      # stage 1 (delegates parsing to shared/parser)
-  entrances.py    # name -> cache lookup + friendly validation
-  callsites.py    # stage 2 ancestor walk: call sites + entry conditions
-  enrich.py       # stage 3 dedupe + shared/ai.py, description cache
+  config.py       # v2 schema above
+  runner.py       # run(config_path, raw_config): validation, path resolution
+                  # (relative to config dir), AI onboarding trigger
+  extract.py      # stage 1 orchestration over shared/parser (record-guard mode)
+  entrances.py    # name -> cache lookup + validation messages
+  callsites.py    # stage 2 ancestor walk: call sites + enter conditions
+  enrich.py       # stage 3 son dedupe, shared/ai.py calls, description cache
   docgen.py       # stage 4 + generators/ (markdown, docx)
 ```
 
-**Structural prerequisite — promote to `shared/`:**
+### Shared layer (done)
 
-Promotion **flattens and renames** the parser package: the project is C-only, so
-there is no language tier to keep and no plural. End state:
+The infrastructure both slices need now lives in `shared/`, flattened because
+the project is C-only — no language tier:
 
 ```
-shared/parser/          # was moduledesign/parsers/c/  (flattened)
-    __init__.py         # re-exports extract_functions / extract_globals / extract_types
-    functions.py        # was parsers/c/functions.py
-    globals.py          # was parsers/c/globals.py
-    types.py            # was parsers/c/types.py  (typedef/struct extraction)
-shared/models.py        # was parsers/types.py    (TypedDicts)
+shared/parser/     functions.py · globals.py · types.py   pure extraction, no AI, no cache writes
+shared/models.py   FuncDef, GlobalVar, TypeDef, TypesData, FuncInput, FuncReturn (TypedDicts)
+shared/cache.py    atomic load/write for the three JSON kinds
+shared/compare.py  diff mechanism + rename correlation; transfers take desc_fields
+shared/images.py   Pillow call-graph renderer
 ```
 
-| Item | From | To | Notes |
-|---|---|---|---|
-| TypedDicts (`FuncDef`, `TypeDef`, …) | `moduledesign/parsers/types.py` | `shared/models.py` | moved *out* of the parser package — they are consumed by ai/compare/generators too, and this avoids the `types.py` name collision in the flat dir |
-| C extractors | `moduledesign/parsers/c/` | `shared/parser/` | flattened; `CParser` name is now redundant — export plain `extract_functions/extract_globals/extract_types` (class may remain as internal holder or go). Must shed inward imports of `parsers.common` — extraction becomes pure, AI enrichment moves behind an injectable `enricher` hook each slice supplies. archdesign's keep-all-branches/record-guard mode lands as a *mode of the shared parser*. |
-| cache I/O (`load_previous_*`, `write_*_cache`) | `moduledesign/parsers/common.py` | `shared/cache.py` | pure plumbing; the AI/refresh helpers (`refresh_functions`, `enrich_function_with_ai`, …) are moduledesign policy and move to `moduledesign/enrich.py` (the slice keeps no `parsers/` package of its own) |
-| image renderer | `moduledesign/generators/images.py` | `shared/images.py` | already depends only on `shared.utils` + PIL |
-| change detection | `moduledesign/compare.py` | `shared/compare.py` | diff *mechanism* is generic (identity key `(name, file)`, `normalized_body`/signature modified-rule, rename correlation, structural type keys). Parameterize the rename-description transfer (`desc_fields` arg) — it is currently hardcoded to moduledesign's AI fields (`module_summary`, `algorithm_logic`, …). |
+`moduledesign/pipeline.py` calls `shared/parser` scans and pairs them with
+`moduledesign/enrich.py` (its AI-refresh policy, incl. `_FUNC_DESC_FIELDS` /
+`_TYPE_DESC_FIELDS` passed to `compare`). archdesign will do the same pairing
+with its own `enrich.py`. Adding another language means reintroducing a tier;
+per the C-only decision, that is a future call, not a present abstraction.
 
-archdesign's own change-detection **policy** then composes from shared primitives:
-(a) config hash over `entrances` + platform `defines` — any change re-runs analysis
-and rewrites all tables; (b) `compare_functions` over the *deduped callee set* —
-only modified/added callees trigger AI re-describes, renames transfer `ai_desc`;
-(c) call-site condition text is re-derived from cache data every docgen run (cheap,
-no AI), so guard changes like `#ifdef` edits need no invalidation logic.
+## Scope commitments
 
-moduledesign re-exports from `shared/` so its internals barely move. Once two
-doctypes need them they *are* cross-doctype infrastructure; duplicating the parser
-means fixing every `#if`-chain bug twice.
-
-What stays in `moduledesign/`: `pipeline.py`, `runner.py`, `toml_config.py`,
-the AI-enrichment helpers of `parsers/common.py`, and `generators/{docx,markdown,common}.py`.
-
-## Deliberately not assumed
-
-- Entrances are not assumed to be `main`/ISRs/vector-table entries — only what
-  the user lists.
-- No entrance auto-discovery, no linkage-based "interface" definitions.
-- "Unreachable functions" reporting is out of v1 scope (v1 documents the
-  entrances' first-level call sites only).
+- An entrance is whatever the user lists; the tool holds no notion of what an
+  entrance "should" be (`main`, ISRs, vector entries all happen to qualify).
+- "Interface" and "dead code" are reported observations derived from call
+  edges, never config concepts.
+- Unreached-function reporting and entrance auto-discovery are possible
+  additions on top of these phases; v1 ships the father→son document.
 
 ## Open questions
 
-1. Depth beyond 1: recurse into non-entrance callees one more level? (Not in v1.)
-2. Condition fidelity: raw source text (v1 choice) vs. normalized/simplified.
-3. Doc section labels: keep any fixed chapter names, or purely entrance-driven?
-4. `defines` key semantics when an entrance body is fully `#ifdef`-gated.
+1. Depth beyond 1: recurse into sons who are not entrances?
+2. Fixed chapter labels, or purely entrance-driven sections?
+3. When the ancestor walk grows `if`/`case`/loop conditions: raw source text
+   or normalized form?
