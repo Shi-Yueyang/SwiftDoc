@@ -37,13 +37,14 @@ macros = []                  # preprocessor macro names to mark as defined
 
 # --- Section toggles ---
 # Set any key to false to skip that section in generated docs.
+
 [sections]
-module_description = true
-module_summary = true
-inputs = true
-outputs = true
-global_data = true
-local_data = true
-algorithm = true
-interface = true
-appendix = true
+# module_description = true
+# module_summary = true
+# inputs = true
+# outputs = true
+# global_data = true
+# local_data = true
+# algorithm = true
+# interface = true
+# appendix = true

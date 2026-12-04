@@ -6,12 +6,7 @@ defines, and section toggles.
 """
 
 import os
-import sys
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
+import tomllib
 
 
 # Keys that can appear at the top level of a TOML config.

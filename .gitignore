@@ -36,6 +36,8 @@ ATO_CODE/
 ATP_CODE/
 examples/ato-code/
 examples/ato-code/**
-examples/ad-ato-code/
-examples/ad-ato-code/**
+examples/ad-example-ato/
+examples/ad-example-ato/**
+examples/md-example-ato/
+examples/md-example-ato/**
 **.docx

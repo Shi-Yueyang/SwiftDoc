@@ -7,7 +7,7 @@ name = "swift-doc"
 version = "0.1.0"
 description = "C code analysis CLI that generates graphs and documentation"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = [
   "chardet==7.4.3",
   "Pillow>=10.0",
@@ -17,7 +17,6 @@ dependencies = [
   "tree-sitter-c==0.24.1",
   "socksio==1.0.0",
   "pyinstaller>=6.0.0",
-  "tomli>=2.0; python_version < '3.11'",
 ]
 
 [project.scripts]

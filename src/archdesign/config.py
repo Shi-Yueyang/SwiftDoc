@@ -5,12 +5,7 @@ The key set is a placeholder until the document shape is specced;
 validation keeps the ``shared.utils.fail`` Error/exit-1 convention.
 """
 
-import sys
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
+import tomllib
 
 from shared.utils import fail
 
