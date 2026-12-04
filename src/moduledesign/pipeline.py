@@ -4,7 +4,8 @@ import logging
 import shutil
 import sys
 
-from moduledesign.parsers import CParser
+from shared.parser import extract_all_globals, scan_project_types, scan_all_functions
+from moduledesign.enrich import refresh_functions, refresh_type_definitions
 from moduledesign.generators import get_generator, get_format_extension
 from shared.images import generate_function_graphs
 from shared.utils import build_cache_name
@@ -34,8 +35,6 @@ def build_analysis_paths(cache_dir, project_root):
 
 
 def run_extract_phase(args):
-    parser = CParser()
-
     logger.info(colorize_extract_phase_message("Scanning begins...", EXTRACT_PHASE_START_COLOR))
 
     # -- cache versioning: wipe stale cache when VERSION has changed --
@@ -60,27 +59,29 @@ def run_extract_phase(args):
     defines = getattr(args, "defines", None)
 
     # --- Globals ---
-    global_vars = parser.extract_globals(project_root, analyse_dirs=analyse_dirs)
+    global_vars = extract_all_globals(project_root, analyse_dirs=analyse_dirs)
     with open(analysis_paths["globals"], "w", encoding="utf-8") as f:
         json.dump({"globals": global_vars}, f, indent=2, ensure_ascii=False)
     logger.info("Found %s global variables", len(global_vars))
 
     # --- Types ---
-    types_data = parser.extract_types(
+    types_data = refresh_type_definitions(
+        scan_project_types(project_root),
         project_root,
         args.cache_dir,
         enable_ai=enable_ai,
         ai_workers=ai_workers,
     )
     # --- Functions ---
-    parser.extract_functions(
-        project_root,
+    all_functions = scan_all_functions(
+        project_root, types_data, global_vars,
+        analyse_dirs=analyse_dirs, defines=defines,
+    )
+    refresh_functions(
+        all_functions=all_functions,
         output_json_path=analysis_paths["functions"],
         types_data=types_data,
-        global_vars=global_vars,
         enable_ai=enable_ai,
-        analyse_dirs=analyse_dirs,
-        defines=defines,
         ai_workers=ai_workers,
     )
 

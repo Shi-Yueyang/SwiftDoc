@@ -29,6 +29,11 @@ from shared.utils import build_cache_name, highlight_message
 logger = logging.getLogger(__name__)
 AI_RESULT_PREVIEW_CHARS = 24
 
+# AI description fields that rename correlation transfers — moduledesign's
+# document field set, passed to the generic shared.compare mechanism.
+_FUNC_DESC_FIELDS = ("module_summary", "algorithm_logic", "inputs_description", "return_description")
+_TYPE_DESC_FIELDS = ("type_description",)
+
 
 # ── function metadata / AI ──────────────────────────────────────────────────
 
@@ -143,7 +148,7 @@ def refresh_functions(all_functions, output_json_path, types_data, enable_ai=Tru
     def _func_key(f):
         return (f["name"], f["file"])
 
-    diff = compare_functions(previous_functions, all_functions)
+    diff = compare_functions(previous_functions, all_functions, _FUNC_DESC_FIELDS)
 
     added = diff.get("added", [])
     modified = diff.get("modified", [])
@@ -269,7 +274,7 @@ def refresh_type_definitions(fresh_types, project_dir, output_dir=".analysis", e
     cache_path = os.path.join(output_dir, f"{folder_name}_global_types.json")
     previous_data, loaded_from = load_previous_type_cache(cache_path)
     previous_types = previous_data.get("type_definitions", {})
-    diff = compare_types(previous_types, fresh_types)
+    diff = compare_types(previous_types, fresh_types, _TYPE_DESC_FIELDS)
 
     added = diff.get("added", {})
     modified = diff.get("modified", {})

@@ -130,7 +130,7 @@ class TestCompareTypes:
     def test_type_rename_correlation_transfers_description(self):
         old = {"OldName": {"kind": "struct", "members": ["int x"], "type_description": "desc"}}
         new = {"NewName": {"kind": "struct", "members": ["int x"]}}
-        result = compare_types(old, new)
+        result = compare_types(old, new, ("type_description",))
         assert "OldName" not in result["removed"]
         assert result["added"]["NewName"]["type_description"] == "desc"
 
@@ -145,10 +145,17 @@ class TestCompareTypes:
     def test_function_rename_correlation_transfers_descriptions(self):
         old = [{"name": "old_func", "file": "a.c", "normalized_body": "bodyX", "algorithm_logic": "logic"}]
         new_list = [{"name": "new_func", "file": "a.c", "normalized_body": "bodyX"}]
-        result = compare_functions(old, new_list)
+        result = compare_functions(old, new_list, ("algorithm_logic",))
         assert len(result["added"]) == 1
         assert len(result["removed"]) == 1
         assert new_list[0]["algorithm_logic"] == "logic"
+        assert new_list[0].get("_renamed_from") == "old_func"
+
+    def test_function_rename_without_desc_fields_transfers_nothing(self):
+        old = [{"name": "old_func", "file": "a.c", "normalized_body": "bodyX", "algorithm_logic": "logic"}]
+        new_list = [{"name": "new_func", "file": "a.c", "normalized_body": "bodyX"}]
+        compare_functions(old, new_list)
+        assert "algorithm_logic" not in new_list[0]
         assert new_list[0].get("_renamed_from") == "old_func"
 
     def test_param_type_change_triggers_modification(self):

@@ -4,6 +4,10 @@
 """
 Comparison utilities for detecting added/modified/removed functions and types
 between cached and freshly-extracted analysis data.
+
+The diff mechanism is generic; *which* AI description fields a rename
+correlation should carry over is per-doc-type policy, passed in via
+``desc_fields`` by the calling slice.
 """
 
 import logging
@@ -37,14 +41,14 @@ def _signature_changed(old_func, new_func):
     return old_params != new_params
 
 
-def compare_functions(old_funcs, new_funcs):
+def compare_functions(old_funcs, new_funcs, desc_fields=()):
     """Compare two function lists and return added, modified, and removed.
 
     Keys functions by (name, file) so that static helpers with the same
     name in different translation units don't collide.
 
     Also detects renames: if a function is removed and another with
-    identical normalized_body is added, transfers AI descriptions.
+    identical normalized_body is added, transfers the given *desc_fields*.
     """
     old_dict = {(f["name"], f.get("file", "")): f for f in old_funcs}
     new_dict = {(f["name"], f.get("file", "")): f for f in new_funcs}
@@ -90,7 +94,7 @@ def compare_functions(old_funcs, new_funcs):
                 old = candidates.pop(0)
                 if old["name"] == func["name"]:
                     continue  # same name, different file — not a rename
-                for field in ("module_summary", "algorithm_logic", "inputs_description", "return_description"):
+                for field in desc_fields:
                     if old.get(field) and not func.get(field):
                         func[field] = old[field]
                 func["_renamed_from"] = old.get("_renamed_from", old["name"])
@@ -99,14 +103,14 @@ def compare_functions(old_funcs, new_funcs):
     return {"added": added, "modified": modified, "removed": removed}
 
 
-def compare_types(old_types, new_types):
+def compare_types(old_types, new_types, desc_fields=()):
     """Compare two type-definition dicts and return added, modified, and removed.
 
     Only structural keys (kind, members, values, original_type) are compared.
     source_file and comment changes are ignored — they don't trigger AI re-runs.
 
     Rename correlation: if a type is removed and another of the same kind
-    with identical members/values is added, transfers type_description.
+    with identical members/values is added, transfers the given *desc_fields*.
     """
     added = {}
     modified = {}
@@ -136,7 +140,8 @@ def compare_types(old_types, new_types):
             if old_core == new_core and old_def.get("kind") == new_def.get("kind"):
                 if old_name == new_name:
                     continue
-                new_def["type_description"] = old_def.get("type_description", "")
+                for field in desc_fields:
+                    new_def[field] = old_def.get(field, "")
                 new_def["_renamed_from"] = old_def.get("_renamed_from", old_name)
                 removed.pop(old_name)
                 added[new_name] = new_def
