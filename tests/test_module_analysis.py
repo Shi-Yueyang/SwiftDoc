@@ -21,7 +21,7 @@ from shared.parser.functions import (
 )
 from shared.cache import (
     load_previous_function_cache,
-    write_function_cache,
+    write_json,
 )
 from moduledesign.enrich import (
     prepare_function_metadata,
@@ -301,6 +301,128 @@ static void SDMU_input_process(void)
         assert find_return_statements(body) == ["ret", "SDMU_safe_mmu_info.motion_dir"]
 
 
+class TestPreprocessKeepAll:
+    """archdesign record-guards mode: union of branches, minus provable dead."""
+
+    def test_keeps_all_macro_branches(self):
+        code = """
+#ifdef PLATFORM_EVC
+    evc_only_call();
+#endif
+#ifdef PLATFORM_CVC_300C
+    cvc_only_call();
+#endif
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "evc_only_call" in out
+        assert "cvc_only_call" in out
+
+    def test_defines_never_consulted(self):
+        code = """
+#ifdef PLATFORM_EVC
+    evc_only_call();
+#else
+    other_call();
+#endif
+"""
+        out = preprocess_c_code(code, {"PLATFORM_EVC"}, mode="keep_all")
+        assert "evc_only_call" in out
+        assert "other_call" in out
+
+    def test_drops_if_zero_body(self):
+        code = """
+#if 0
+    dead_call();
+#else
+    live_call();
+#endif
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "dead_call" not in out
+        assert "live_call" in out
+
+    def test_drops_zero_variants(self):
+        code = """
+#if 0x0
+    a();
+#endif
+#if 0 /* disabled, keep it that way */
+    b();
+#endif
+#if 00
+    c();
+#endif
+    always();
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "a()" not in out and "b()" not in out and "c()" not in out
+        assert "always()" in out
+
+    def test_keeps_elif_and_else_arms_of_live_chains(self):
+        code = """
+#if 0
+    dead();
+#elif FEATURE_X
+    variant_x();
+#else
+    fallback();
+#endif
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "dead" not in out
+        assert "variant_x" in out
+        assert "fallback" in out
+
+    def test_nested_chains_fully_kept(self):
+        code = """
+#ifdef A
+    a1();
+    #ifdef B
+        b1();
+    #endif
+#else
+    noa();
+#endif
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "a1" in out and "b1" in out and "noa" in out
+
+    def test_output_parses_as_plain_c(self):
+        code = """
+void proc(void)
+{
+#ifdef PLATFORM_EVC
+    evc_only_call();
+#endif
+#ifdef PLATFORM_CVC_300C
+    cvc_only_call();
+#endif
+}
+"""
+        out = preprocess_c_code(code, mode="keep_all")
+        assert "#ifdef" not in out  # directives stripped from the survivor text
+        root = parse_c_code(out)
+        func_node = find_first_function_node(root, "proc")
+        assert func_node is not None
+        body_text = func_node.child_by_field_name("body").text.decode()
+        assert "evc_only_call" in body_text and "cvc_only_call" in body_text
+
+    def test_collapse_mode_default_unchanged(self):
+        code = """
+#ifdef PLATFORM_EVC
+    evc_only_call();
+#else
+    other_call();
+#endif
+"""
+        assert (preprocess_c_code(code, {"PLATFORM_EVC"})
+                == preprocess_c_code(code, {"PLATFORM_EVC"}, mode="collapse"))
+
+    def test_unknown_mode_rejected(self):
+        with pytest.raises(ValueError, match="unknown preprocess mode"):
+            preprocess_c_code("int x;", mode="magic")
+
+
 class TestExtractCallsFromBody:
     def test_finds_direct_call(self):
         code = "void foo() { bar(); }"
@@ -466,7 +588,7 @@ class TestWriteFunctionCache:
     def test_writes_to_file(self, tmp_path):
         cache_path = tmp_path / "cache" / "functions.json"
         data = {"functions": [{"name": "foo"}]}
-        write_function_cache(str(cache_path), data)
+        write_json(str(cache_path), data)
         assert os.path.exists(str(cache_path))
         with open(str(cache_path)) as f:
             written = json.load(f)

@@ -153,10 +153,12 @@ def filter_source_files_by_analyse_dirs(source_files, analyse_dirs):
     return result
 
 
-def build_cache_name(project_root):
-    """Build a collision-resistant cache folder name from an absolute project path.
+def build_cache_name(project_root: str, doctype: str) -> str:
+    """Build a collision-resistant cache file prefix from a project path + doctype.
 
-    Format: parent_basename_hash6 (e.g. ``examples_c_4fd076``).
+    Format: parent_basename_hash6_doctype (e.g. ``examples_c_4fd076_moduledesign``).
+    The doctype infix is the isolation boundary: two doc types analyzing the
+    same tree never read or write the same cache file.
     """
     import hashlib
     abs_path = os.path.abspath(project_root)
@@ -165,4 +167,4 @@ def build_cache_name(project_root):
     parent = os.path.basename(os.path.dirname(abs_path))
     basename = os.path.basename(abs_path)
     h = hashlib.md5(abs_path.encode()).hexdigest()[:6]
-    return f"{parent}_{basename}_{h}"
+    return f"{parent}_{basename}_{h}_{doctype}"

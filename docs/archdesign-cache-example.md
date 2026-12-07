@@ -6,7 +6,9 @@ based on its real `ato_main.c` content: arrays shortened, bodies elided with
 `build_cache_name(root_dir, "archdesign")`).
 
 Location: `%LOCALAPPDATA%/swift-doc/Cache/` — flat, one name format:
-`{projkey}_archdesign_{kind}.json`.
+`{projkey}_archdesign_{kind}.json`. Every `file` value is an **absolute
+path**; the `…/` prefixes below elide
+`C:/casco/SwiftDoc/examples/ad-example-ato/ATO_CODE/`.
 
 Family terms: father = listed entrance, son = function he calls directly,
 call site = one father→son edge in the father's body.
@@ -17,14 +19,16 @@ call site = one father→son edge in the father's body.
 
 The record-guard-mode function index. Stage 1 writes it; everything below uses
 it: father validation, son lookup, description staleness checks. Globals and
-types are parser-internal inputs and live in memory only. Each record is the
-pure `shared/parser` product — the fields serve identity, resolution, and
-comparison:
+types are parser-internal inputs and live in memory only. The fields serve
+identity, resolution, and comparison:
 
 - `name` + `file` → identity (the `(name, file)` key convention),
 - `return_type` + `inputs` → the signature that anchors stage 3's prompt,
-- `calls` → the raw edge list fathers.json interprets,
 - `normalized_body` → the comparison text behind `body_md5` in sons.json.
+
+Call lists are **not** stored: guards exist only in the raw source, so stage 2
+re-derives call sites there — a cached `calls` list from the directive-stripped
+text could only contradict it.
 
 ```jsonc
 {
@@ -33,28 +37,21 @@ comparison:
   "functions": [
     {
       "name": "ATO_interface_input_proc",
-      "file": "…/ad-example-ato/ato_main.c",
+      "file": "…/ato_main.c",
       "return_type": "void",
       "inputs": [],
-      "calls": [
-        "Input_time_proc",
-        "Interface_adapter_evc_atp_msg_input_prepare",
-        "Other_app_msg_read",
-        "TIU_input_read",
-        "RAW_device_msg_read",
-        "NVRAM_Info_read"
-      ],
-      "normalized_body": "voidATO_interface_input_proc(void){Input_time_proc();#ifdefPLATFORM_EVC…"
-      // no called_by / conditional_macros here: depth-1 stages read neither.
-      // A father's file-wide #ifdef shows on every row's condition; a son's
-      // own definition-gating is not his call-site condition.
+      "normalized_body": "voidATO_interface_input_proc(void){Input_time_proc();Interface_adapter_evc_atp_msg_input_prepare();Other_app_msg_read();…"
+      // no calls, no called_by, no conditional_macros here: stage 2's raw
+      // walk re-derives call sites with their guards; depth-1 stages read
+      // neither parser extra. A son's own definition-gating is not his
+      // call-site condition.
     },
     {
       "name": "TIU_input_read",
-      "file": "…/ad-example-ato/INTERFACE/TIU/tiu_input.c",
-      "calls": ["TIU_msg_queue_push", "TIU_crc_check"],
+      "file": "…/INTERFACE/TIU/tiu_input.c",
       "normalized_body": "…"
-      // descriptions for this record live in sons.json, under the same identity
+      // same shape, fields elided; descriptions live in sons.json,
+      // under the same identity
     }
     // … every parsed function, flat list
   ]
@@ -65,13 +62,19 @@ comparison:
 
 ## 2. `ato_9f3c21_archdesign_fathers.json`
 
-The stage-2 product: one record per configured father, config order; rows in
-source order. Each row carries its enter condition from the preprocessor-guard
-ancestor walk — v1 vocabulary: `always` or `guards[]`, each guard the directive's
-own condition text. Staleness is direct data: the `version` field and the
-father-name sequence, compared against the current config at load; a mismatch
-means recompute. There is no platform knob anywhere — the document is the full
-map, every build visible.
+The stage-2 product: one record per configured father, config order; **one row
+per textual call occurrence**, source order (repeats collapse only at docgen).
+Each row carries its enter condition from the preprocessor-guard ancestor walk
+— condition vocabulary: `always` or `guards[]`, each guard the directive's own
+condition text, verbatim; `#elif`/`#else` rows also carry the negations of
+their chain's earlier arms, so a row's guards are exactly the condition that
+must hold for that call. A father's file-wide `#ifdef` shows on every row's
+condition; a son's own definition-gating is not his call-site condition. The
+son's `file` is resolved here, against the functions index, and the
+`_IGNORED_CALLS` baseline (`memcpy`, `memset`) is applied. There is no platform
+knob anywhere — the document is the full map, every build visible. This file
+rewrites every run: the raw walk is cheap and AI-free, so guard edits need no
+invalidation logic.
 
 ```jsonc
 {
@@ -79,7 +82,7 @@ map, every build visible.
   "fathers": [
     {
       "name": "ATO_interface_input_proc",
-      "file": "…/ad-example-ato/ato_main.c",
+      "file": "…/ato_main.c",
       "call_sites": [
         {
           "son": "Input_time_proc",
@@ -105,39 +108,38 @@ map, every build visible.
         // a son who is himself a listed father is flagged at docgen by joining
         // these names with the config order
       ]
-    },
-    {
-      "name": "SDMU_input_process",
-      "file": null,
-      "error": "not found in tree — did you mean SDMU_output_process?",
-      "call_sites": []
-      // unresolved father: stderr warning + this stub row renders as a "not
-      // found" section, and the run ends with exit 1 — never silently missing
     }
-    // … one record per configured entrance, config order
+    // … one record per configured entrance, config order — an entrance that
+    // does not resolve aborted the run before this file was written, so no
+    // father record here carries an error
   ]
 }
 ```
 
-**Beyond v1.** The same ancestor walk later grows these condition kinds; the
-schema is built so they slot in beside `guards`:
+The same ancestor walk reads runtime arms (stage 2.x): an ordered `arms`
+list beside `guards`, outermost first, kind-tagged entries — an `else` arm
+as its negated text, a `default` as its negated labels:
 
 ```jsonc
 {
   "son": "MMU_precise_movement_process",
   "condition": {
     "guards": ["PLATFORM_CVC_300C"],
-    "ifs": ["precise_mode_active()", "session_state != IDLE"],  // outermost first
-    "loop": false,
-    "case": "MSG_TYPE_ACK",
-    "else_of": "mode == RUN"
+    "arms": [
+      { "kind": "if",   "text": "precise_mode_active()" },
+      { "kind": "if",   "text": "!(mode == RUN)" },   // else arm: negated, in the same list
+      { "kind": "loop", "text": "i < RING_SIZE", "repeat": "0+" },
+      { "kind": "case", "switch": "msg_type", "arm": ["MSG_TYPE_ACK", "MSG_TYPE_NACK"] }
+    ]
   }
 }
 ```
 
-Commented-out and `#if 0` calls never appear — tree-sitter sees no call node in
-the first, and provably-false branches are dropped at extraction (dead code is
-not architecture).
+(`arm` lists the labels attached to one body; a label-only `case` directly
+above stacks in. Fallthrough across code-bearing cases is not recorded. A
+test-position call under a loop carries `repeat` only.)
+
+Commented-out calls never appear — tree-sitter sees no call node.
 
 ---
 
@@ -174,20 +176,30 @@ come from the key; records stay minimal.
 
 ---
 
-## v1 scope
+## Scope
 
-- **Functions index fields:** identity, signature, `calls`, `normalized_body`
-  only — `called_by` and function-level `conditional_macros` are not written
-  (depth-1 stages read neither).
+- **Functions index fields:** identity, signature, `normalized_body` only —
+  no call lists (stage 2 re-derives call sites, with their guards, from raw
+  source), no `called_by`, no function-level `conditional_macros` (depth-1
+  stages read neither).
 - **Conditions:** `always` or `guards[]`, each an `#if`/`#ifdef` directive's
   own condition text kept verbatim (`"!PLATFORM_EVC"`, `"defined(A) &&
-  !defined(B)"`). Nothing evaluates them. `if` / `case` / `loop` / `else_of`
-  are the next kinds the walk will emit; the schema reserves room beside
-  `guards` for them.
-- **Unresolved father:** stderr warning + a "not found" stub section + exit 1,
-  so a typo can render but never ship silently.
-- **`#if 0` and commented-out calls:** absent from the cache. The first is
-  dropped at extraction as dead code; the second is invisible to tree-sitter.
+  !defined(B)"`). Chain arms are recorded structurally: an `#elif` row gains
+  the negations of its chain's earlier arms, an `#else` row of all arms —
+  wrapping text, never evaluating it, so the guards list is exactly the
+  enter condition. `arms` (stage 2.x) is the runtime layer of the same
+  condition object — kind-tagged entries (`if` / `loop` / `case`),
+  outermost first, under the same negation rule; `always` means both
+  lists are empty.
+- **Unresolved entrance:** hard `fail()` at validation — loud error with
+  did-you-mean hints, run aborts before analysis stages; no stub rows, no
+  partial document, no downstream error branches.
+- **Commented-out calls:** absent from the cache — invisible to tree-sitter.
+- **No `#if 0`:** the analyzed C code is assumed free of provably-false
+  literal-zero branches; the design carries no dead-code rule.
+- **Plain named calls only:** the analyzed code base has no macro-wrapped
+  calls, no function-pointer calls, no self-calls; an unresolved call name is
+  simply an external son row.
 - **No platform key:** archdesign has no `defines`; the document shows every
   build's guards side by side. Nothing in extraction or the cache needs macro
   evaluation.

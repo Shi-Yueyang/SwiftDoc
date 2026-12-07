@@ -73,26 +73,52 @@ def _eval_if_expr(expr: str, known: set, lineno: int) -> bool | None:
         return None
 
 
-def preprocess_c_code(code: str, defines: set | None = None) -> str:
+def _is_zero_expr(expr: str) -> bool:
+    """True for provably-false #if conditions evaluable without any macro
+    knowledge: a plain numeric literal of value 0 (``0``, ``00``, ``0x0``).
+    Comments are stripped first; anything else is not *provably* false."""
+    cleaned = re.sub(r"//.*|/\*.*?\*/", "", expr).strip()
+    if not cleaned:
+        return False
+    try:
+        return int(cleaned, 0) == 0
+    except ValueError:
+        return False
+
+
+def preprocess_c_code(code: str, defines: set | None = None,
+                      mode: str = "collapse") -> str:
     """Resolve ``#if`` / ``#ifdef`` / ``#ifndef`` / ``#elif`` / ``#else``.
 
-    Each nesting level tracks whether a branch of its ``#if`` chain has
-    already been taken, so exactly one branch survives — never two
-    (variant ``return`` statements leaking into function analysis) and
-    never zero.  ``#ifdef``/``#ifndef`` test the macro against *defines*
+    *mode* selects the policy:
+
+    ``"collapse"`` (default): each nesting level tracks whether a branch of
+    its ``#if`` chain has already been taken, so exactly one branch survives —
+    never two (variant ``return`` statements leaking into function analysis)
+    and never zero.  ``#ifdef``/``#ifndef`` test the macro against *defines*
     plus names ``#define``d in the file itself.  ``#if`` expressions are
     evaluated via ``defined()`` resolution with unknown identifiers → 0
     (C semantics); ``#if 0`` is therefore always dropped.  An expression
-    that still cannot be resolved conservatively keeps its first branch
-    and marks the chain as taken.  Directive lines are stripped; other
-    lines (including ``#define``) are emitted only while every open
-    level is active.
+    that still cannot be resolved conservatively keeps its first branch and
+    marks the chain as taken.
+
+    ``"keep_all"`` (archdesign record-guards): no selection — every branch
+    survives **except provably-false ones** (``#if 0``-style literal zero);
+    macro conditions are never evaluated, so EVC and 300C code coexist in
+    one parse.  Callers that need per-branch attribution walk the *raw*
+    source separately (see ``archdesign.callsites``).
+
+    In both modes directive lines are stripped; other lines (including
+    ``#define``) are emitted only while every open level is active.
     """
+    if mode not in ("collapse", "keep_all"):
+        raise ValueError(f"unknown preprocess mode: {mode!r}")
     if defines is None:
         defines = set()
 
     lines = code.split("\n")
-    known = set(defines) | _collect_file_defines(lines)
+    # keep_all never consults macro state — only literal-zero proofs.
+    known = set() if mode == "keep_all" else set(defines) | _collect_file_defines(lines)
 
     result = []
     # Each stack entry: [active, taken] — is the current branch selected,
@@ -105,23 +131,26 @@ def preprocess_c_code(code: str, defines: set | None = None) -> str:
         # --- #ifdef MACRO ---
         m = re.match(r"^#\s*ifdef\s+(\w+)", stripped)
         if m:
-            active = m.group(1) in known
+            active = True if mode == "keep_all" else m.group(1) in known
             stack.append([active, active])
             continue
 
         # --- #ifndef MACRO ---
         m = re.match(r"^#\s*ifndef\s+(\w+)", stripped)
         if m:
-            active = m.group(1) not in known
+            active = True if mode == "keep_all" else m.group(1) not in known
             stack.append([active, active])
             continue
 
         # --- #if EXPR ---
         m = re.match(r"^#\s*if\s+(.+)", stripped)
         if m:
-            value = _eval_if_expr(m.group(1), known, lineno)
-            # Unresolvable: conservatively keep the first branch
-            active = True if value is None else value
+            if mode == "keep_all":
+                active = not _is_zero_expr(m.group(1))
+            else:
+                value = _eval_if_expr(m.group(1), known, lineno)
+                # Unresolvable: conservatively keep the first branch
+                active = True if value is None else value
             stack.append([active, active])
             continue
 
@@ -130,7 +159,9 @@ def preprocess_c_code(code: str, defines: set | None = None) -> str:
         if m:
             if stack:
                 entry = stack[-1]
-                if entry[1]:  # an earlier branch already won
+                if mode == "keep_all":
+                    entry[0] = not _is_zero_expr(m.group(1))
+                elif entry[1]:  # an earlier branch already won
                     entry[0] = False
                 else:
                     value = _eval_if_expr(m.group(1), known, lineno)
@@ -143,7 +174,9 @@ def preprocess_c_code(code: str, defines: set | None = None) -> str:
         if re.match(r"^#\s*else\b", stripped):
             if stack:
                 entry = stack[-1]
-                if not entry[1]:  # no branch taken yet → #else wins
+                if mode == "keep_all":
+                    entry[0] = True
+                elif not entry[1]:  # no branch taken yet → #else wins
                     entry[0] = True
                     entry[1] = True
                 else:
@@ -455,11 +488,14 @@ def _extract_return_type(func_node):
     return return_type
 
 
-def extract_functions_from_c_file(c_file_path, type_refs, global_lookup, defines=None):
+def extract_functions_from_c_file(c_file_path, type_refs, global_lookup, defines=None,
+                                  preprocess_mode="collapse"):
     """
     Parse a single .c file and return a list of information for all functions in the file.
     Each element is a dictionary containing:
         name, file, inputs, returns, body_code, calls
+    *preprocess_mode*: "collapse" (one branch per #if chain) or "keep_all"
+    (union of branches minus provably-false ones; see preprocess_c_code).
     """
     with open(c_file_path, "rb") as f:
         raw = f.read()
@@ -468,8 +504,8 @@ def extract_functions_from_c_file(c_file_path, type_refs, global_lookup, defines
     code = raw.decode(encoding, errors="ignore")
     raw_code = code  # keep raw source before preprocessing
 
-    # ── preprocess: resolve #ifdef / #ifndef based on [define] macros ──
-    code = preprocess_c_code(code, defines)
+    # ── preprocess: branch policy per mode ──
+    code = preprocess_c_code(code, defines, mode=preprocess_mode)
 
     tree = parser.parse(bytes(code, "utf8"))
     root_node = tree.root_node
@@ -779,7 +815,8 @@ def _augment_functions_from_raw_source(
     return functions
 
 
-def scan_all_functions(project_dir, types_data, global_vars, analyse_dirs=None, defines=None):
+def scan_all_functions(project_dir, types_data, global_vars, analyse_dirs=None, defines=None,
+                       preprocess_mode="collapse"):
     """Scan .c files and return a list of function dicts (no cache I/O)."""
     c_files = collect_source_files(project_dir, (".c",))
     if analyse_dirs is not None:
@@ -793,7 +830,8 @@ def scan_all_functions(project_dir, types_data, global_vars, analyse_dirs=None, 
     global_lookup = build_global_lookup(global_vars)
     all_functions = []
     for cf in c_files:
-        funcs = extract_functions_from_c_file(cf, type_refs, global_lookup, defines=defines)
+        funcs = extract_functions_from_c_file(cf, type_refs, global_lookup, defines=defines,
+                                              preprocess_mode=preprocess_mode)
         all_functions.extend(funcs)
 
     # Resolve called_by

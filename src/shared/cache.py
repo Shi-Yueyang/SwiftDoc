@@ -27,7 +27,7 @@ def load_previous_function_cache(output_json_path):
     return {"functions": []}, None
 
 
-def write_function_cache(output_json_path, output_data):
+def write_json(output_json_path, output_data):
     os.makedirs(os.path.dirname(output_json_path), exist_ok=True)
     with tempfile.NamedTemporaryFile(
         "w", encoding="utf-8", dir=os.path.dirname(output_json_path), delete=False

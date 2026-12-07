@@ -26,7 +26,7 @@ def colorize_extract_phase_message(message, color):
 
 
 def build_analysis_paths(cache_dir, project_root):
-    folder_name = build_cache_name(project_root)
+    folder_name = build_cache_name(project_root, "moduledesign")
     return {
         "globals": os.path.join(cache_dir, f"{folder_name}_global_variables.json"),
         "types": os.path.join(cache_dir, f"{folder_name}_global_types.json"),

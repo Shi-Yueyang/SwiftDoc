@@ -19,7 +19,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from shared.ai import ai_prompt_for_function, ai_prompt_for_type, call_ai_from_config, AI_FAILED
 from shared.cache import (
     load_previous_function_cache,
-    write_function_cache,
+    write_json,
     load_previous_type_cache,
     write_types_cache,
 )
@@ -216,7 +216,7 @@ def refresh_functions(all_functions, output_json_path, types_data, enable_ai=Tru
                     name = func["name"] if func else str(key)
                     logger.info("AI function [%s/%s]: %s [%s] %s", done, _total, name, status, preview)
                     output_data["functions"] = list(function_map.values())
-                    write_function_cache(output_json_path, output_data)
+                    write_json(output_json_path, output_data)
 
             writer_thread = threading.Thread(target=_writer, daemon=True)
             writer_thread.start()
@@ -252,11 +252,11 @@ def refresh_functions(all_functions, output_json_path, types_data, enable_ai=Tru
             logger.info("AI functions: %s/%s succeeded", succeeded, _total)
     elif should_persist:
         output_data["functions"] = list(function_map.values())
-        write_function_cache(output_json_path, output_data)
+        write_json(output_json_path, output_data)
 
     if enable_ai and not changed_functions and should_persist:
         output_data["functions"] = list(function_map.values())
-        write_function_cache(output_json_path, output_data)
+        write_json(output_json_path, output_data)
 
     logger.debug("Added: %s functions", len(added))
     logger.debug("Modified: %s functions", len(modified))
@@ -270,7 +270,7 @@ def refresh_functions(all_functions, output_json_path, types_data, enable_ai=Tru
 def refresh_type_definitions(fresh_types, project_dir, output_dir=".analysis", enable_ai=True,
                             ai_workers=6):
     """Compare fresh types against cache, apply AI enrichment for changes."""
-    folder_name = build_cache_name(project_dir)
+    folder_name = build_cache_name(project_dir, "moduledesign")
     cache_path = os.path.join(output_dir, f"{folder_name}_global_types.json")
     previous_data, loaded_from = load_previous_type_cache(cache_path)
     previous_types = previous_data.get("type_definitions", {})
