@@ -96,8 +96,11 @@ text could only contradict it.
 
 ## 2. `ato_9f3c21_archdesign_fathers.json`
 
-The stage-2 product: one record per configured father, config order; **one row
-per textual call occurrence**, source order (repeats collapse only at docgen).
+The stage-2 product: one record per configured father, config order, each
+also carrying a collapsed `callers` name list (unique in-tree callers, no
+conditions — the doc cites them by name); **one row per textual call
+occurrence** × resolved candidate file, source order (repeats collapse only
+at docgen; a multi-TU son is one row per file — see below).
 Each row carries its enter condition from the preprocessor-guard ancestor walk
 — condition vocabulary: `guards[]` + `arms[]`, both keys on every row; each
 guard is the directive's own condition text, verbatim; `#elif`/`#else` rows also carry the negations of
@@ -115,8 +118,10 @@ still match the headers, the cached fathers ride straight into stage 3.
 {
   "version": "0.1.0",
   "code_stamp": "3f9a2c…",              // same digest as the functions cache
-  "entrances": ["ATO_interface_input_proc", "…"],  // config order; the gate's
-                                                   // second skip condition
+  "entrances": ["ATO_interface_input_proc", "…"],  // flat config order
+                                                   // (modules → entrances);
+                                                   // the gate's second skip
+                                                   // condition
   "fathers": [
     {
       "name": "ATO_interface_input_proc",
@@ -143,9 +148,18 @@ still match the headers, the cached fathers ride straight into stage 3.
           "condition": { "guards": ["PLATFORM_CVC_300C"], "arms": [] }   // directive text kept verbatim; nothing is evaluated
         }
         // file: null → son defined outside the tree (external, kept as a row);
+        // a son defined in several TUs — e.g. Output_sys_shutdown_proc, one
+        // per-platform implementation per file — yields one row per candidate
+        // file (sorted), all sharing the occurrence's condition, so each
+        // variant is described and rendered;
         // a son who is himself a listed father is flagged at docgen by joining
         // these names with the config order
-      ]
+      ],
+      // the one collapsed field: unique in-tree caller names, first
+      // appearance over the sorted-file walk — the document cites callers
+      // by name, so no conditions ride here (the ATO sample really shows
+      // two callers for the interface procs — docgen lists them all)
+      "callers": ["SRV_ActiveCycle", "KernelInterface_ActivateCycle"]
     }
     // … one record per configured entrance, config order — an entrance that
     // does not resolve aborted the run before this file was written, so no

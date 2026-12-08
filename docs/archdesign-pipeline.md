@@ -11,9 +11,10 @@ Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
 ## Input model
 
-archdesign analyzes a C project **from a hand-curated list of entrance functions**.
-The user lists every entrance by name in the TOML; the analysis scope is exactly
-that list. Everything the document contains is derived from it.
+archdesign analyzes a C project **from a hand-curated list of entrance
+functions, grouped into named modules**. The user lists every entrance by
+name under its module in the TOML; the analysis scope is exactly that list,
+flattened. Everything the document contains is derived from it.
 
 Terminology — the **family model**: an entrance is a **father**; every function
 he calls directly is a **son**; one **call site** is one father→son edge, a
@@ -39,21 +40,40 @@ output_folder = "out"
 format = "docx"          # docx | markdown
 ai = "off"
 
-# Analysis scope, hand-curated. Order here = document order.
+# Analysis scope, hand-curated, grouped into document modules.
+# Module order = document order; entrances order = section order within a
+# module. Group everything under one module for a flat document.
+[[modules]]
+name = "ATO接口处理"
 entrances = [
     "ATO_interface_input_proc",
     "ATO_interface_output_proc",
-    "SDMU_input_process",
+]
+
+[[modules]]
+name = "ATO主任务"
+entrances = [
+    "nvram_data_process",
     # ...
 ]
 ```
 
-- Required: `root_dir`, non-empty `entrances`. Everything else defaulted.
-- Schema: `_TOP_LEVEL_KEYS = {type, root_dir, output_folder, verbose, entrances,
-  format, ai, cache_dir}`; unknown keys are rejected with the `fail()`
-  convention. There is no platform knob: the document is the full map, every
-  build visible.
-- Document sections come from the analysis: one per entrance, in config order.
+- Required: `root_dir`, one or more `[[modules]]` tables. Everything else
+  defaulted. The v2 top-level `entrances` key has its own guided `fail()`
+  ("replaced by [[modules]]").
+- Schema: `_TOP_LEVEL_KEYS = {type, root_dir, output_folder, verbose,
+  modules, format, ai, cache_dir}`; each module holds exactly
+  `{name, entrances}` — unknown keys anywhere are rejected with the
+  `fail()` convention. Module names unique; entrance names unique across
+  all modules; both lists non-empty, strings stripped. There is no
+  platform knob: the document is the full map, every build visible.
+- **Modules are presentation, not analysis**: stages 1–3 see only the
+  flattened entrance list (module order, then in-module order) — that is
+  also what `fathers.json`'s gate header records. Renaming or regrouping
+  modules without changing the flat order is a gate hit; docgen reads
+  `config["modules"]` for the grouping and titles.
+- Document sections come from the analysis: one per entrance, in config
+  order, grouped under their module's heading.
 - Entrance names are unique across the tree (they are `extern`-level), so plain
   strings are the whole interface. Both validation outcomes are `fail()`s —
   loud, specific, immediate abort, per the strict-UX convention:
@@ -164,10 +184,22 @@ missed; every arm appends to the row's `condition.arms` list, beside
 
 Rows and resolution: one row per call occurrence, source order; collapsing
 repeats is docgen's job. Sons join against the functions cache as
-`(son, file)` — father's own TU first (statics), then a unique match;
-unresolvable → `file: null`, external, kept as a row. `fathers.json` is born
+`(son, file)` — father's own TU first (statics), then a unique match; a
+name defined in several TUs (the per-platform implementation pattern)
+keeps **one row per candidate file**, sorted, each carrying the
+occurrence's own condition — no build's implementation is dropped, and
+every candidate file joins its own description in stage 3; a name with no
+definition in the tree → `file: null`, external, kept as a row.
+`fathers.json` is born
 complete, leaving stage 3 purely AI. The walk is tree-sitter-only and
 AI-free: stage 2 **recomputes every run**, no invalidation machinery.
+
+The stage closes with one reverse pass over the raw trees giving each
+father its `callers`: the unique in-tree function names that call him, in
+first-appearance order (sorted-file walk, trees shared with the forward
+walk). The document cites a father's callers by name only, so this is the
+single collapsed field of `fathers.json` — no conditions, no occurrence
+rows; the raw shape stays re-derivable from source.
 
 ### Stage 2.x — runtime arms: if · loop · switch
 
@@ -285,29 +317,7 @@ type dispatch. AI-free, recomputed every run.
 
 ### Stage 4 — Docgen
 
-One document; one section per entrance, **in config order**. Rows stay in
-**source order** — the call sequence is part of the architecture (init before
-proc, input before output); platform grouping reads out of the condition
-column. Repeats of the same son under the same condition collapse into one
-rendered row here, at docgen — the cache keeps every occurrence.
-Per-entrance table:
-
-| Enter condition | Son (called) | What it does |
-|---|---|---|
-| `always` | `Safety_layer_initialize()` | 初始化安全层状态 |
-| `PLATFORM_EVC` | `Interface_adapter_evc_atp_msg_input_prepare()` | 打包EVC方向ATP报文 |
-| `PLATFORM_CVC_300C` | `Other_app_msg_read()` | 读取平台应用报文 |
-
-The What-it-does column is the son record's `ai_desc` — concise Chinese,
-under 20 characters; a son never described (ai off, or every attempt
-failed) renders the cell empty.
-
-A son who is a listed entrance elsewhere renders as a **cross-reference row**
-("→ documented as entrance #4"): one description, one section, joined by name at
-render time. A son with variant records renders each variant's description
-beside its definition `guards` — the condition column tells every build
-which line is its own. Call-graph PNGs per father are optional, via
-`shared/images.py`.
+still designing ...
 
 ## Cache shapes
 
@@ -329,7 +339,7 @@ AI-free, so `fathers.json` rewrites on every gate miss.
 | File | Contents | Lifetime |
 |---|---|---|
 | `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc`, the one enrich field, present only when it describes the record's current body. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (`ai_desc` carried by the stage-1 body-equality rule); on a hit the file is loaded and enrich rewrites it after each AI response |
-| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence in source order, each `{son, file (null → external), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists; unresolved entrances never reach it — validation aborted the run; headers `version`, `code_stamp`, `entrances` | rewritten on every gate miss (entrance-list edits and code edits both count as misses); reused on hits |
+| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence × resolved candidate file in source order, each `{son, file (multi-TU sons: one row per file; null → defined only outside the tree), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists — plus `callers` (unique in-tree caller names, collapsed to a list: the doc cites callers by name); unresolved entrances never reach it — validation aborted the run; headers `version`, `code_stamp`, `entrances` | rewritten on every gate miss (entrance-list edits and code edits both count as misses); reused on hits |
 
 Conventions: the cache stores complete, raw call sites and conditions;
 filtering, platform emphasis, and formatting happen at docgen time only.

@@ -1,4 +1,4 @@
-"""archdesign: v2 config schema, stage-1 extraction, entrance validation."""
+"""archdesign: v3 config schema, stage-1 extraction, entrance validation."""
 
 import json
 import logging
@@ -12,8 +12,17 @@ from archdesign.entrances import validate_entrances
 from cli import dispatch, main
 from tests.helpers import make_project, write_config
 
-MINIMAL = 'type = "archdesign"\nroot_dir = "."\nentrances = ["main"]\n'
 BASE = 'type = "archdesign"\nroot_dir = "."\n'
+
+
+def modules_toml(entrances_json: str, name: str = "M") -> str:
+    """One [[modules]] table holding *entrances_json*."""
+    return (f'[[modules]]\nname = "{name}"\n'
+            f"entrances = {entrances_json}\n")
+
+
+ONE_MODULE = modules_toml('["main"]')
+MINIMAL = BASE + ONE_MODULE
 
 
 def _cache_file(cache_dir: str, kind: str = "functions") -> str:
@@ -29,6 +38,7 @@ class TestConfig:
         config = load_toml(cfg)
         assert config["type"] == "archdesign"
         assert config["root_dir"] == "."
+        assert config["modules"] == [{"name": "M", "entrances": ["main"]}]
         assert config["entrances"] == ["main"]
         assert config["output_folder"] == "out"
         assert config["verbose"] is False
@@ -37,60 +47,123 @@ class TestConfig:
         assert config["cache_dir"] == ""
 
     def test_root_dir_required(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, 'type = "archdesign"\nentrances = ["main"]\n')
+        cfg = write_config(tmp_path, 'type = "archdesign"\n' + ONE_MODULE)
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
         assert "root_dir is required" in capsys.readouterr().err
 
-    def test_entrances_required(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, 'type = "archdesign"\nroot_dir = "."\n')
+    def test_modules_required(self, tmp_path, capsys):
+        cfg = write_config(tmp_path, BASE)
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        assert "modules must be a non-empty list" in capsys.readouterr().err
+
+    def test_legacy_top_level_entrances_gets_guided_error(self, tmp_path,
+                                                          capsys):
+        cfg = write_config(tmp_path, BASE + 'entrances = ["main"]\n')
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        captured = capsys.readouterr().err
+        assert "v2 'entrances' key" in captured
+        assert "replaced by" in captured and "[[modules]]" in captured
+
+    def test_modules_empty_list_rejected(self, tmp_path, capsys):
+        cfg = write_config(tmp_path, BASE + "modules = []\n")
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        assert "modules must be a non-empty list" in capsys.readouterr().err
+
+    def test_module_missing_name_rejected(self, tmp_path, capsys):
+        cfg = write_config(
+            tmp_path,
+            BASE + '[[modules]]\nentrances = ["main"]\n')
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        assert "name must be a non-empty string" in capsys.readouterr().err
+
+    def test_module_unknown_key_rejected(self, tmp_path, capsys):
+        cfg = write_config(
+            tmp_path, BASE + '[[modules]]\nname = "M"\n'
+            'entrances = ["main"]\nstyle = "plain"\n')
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        assert "unknown key(s) style in modules[0]" in capsys.readouterr().err
+
+    def test_module_empty_entrances_rejected(self, tmp_path, capsys):
+        cfg = write_config(tmp_path, BASE + modules_toml("[]"))
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
         assert "entrances must be a non-empty list" in capsys.readouterr().err
 
-    def test_entrances_empty_list_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, BASE + "entrances = []\n")
+    def test_module_entrances_non_string_rejected(self, tmp_path, capsys):
+        cfg = write_config(tmp_path, BASE + modules_toml("[42]"))
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
-        assert "entrances must be a non-empty list" in capsys.readouterr().err
+        assert "entrances[0] must be a non-empty string" \
+            in capsys.readouterr().err
 
-    def test_entrances_non_string_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, BASE + "entrances = [42]\n")
+    def test_duplicate_entrances_within_module_rejected(self, tmp_path,
+                                                        capsys):
+        cfg = write_config(tmp_path, BASE + modules_toml('["main", "main"]'))
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
-        assert "entrances[0] must be a non-empty string" in capsys.readouterr().err
+        assert "duplicate entrance name(s) main in modules[0]" \
+            in capsys.readouterr().err
 
-    def test_duplicate_entrances_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, BASE + 'entrances = ["main", "main"]\n')
+    def test_duplicate_entrances_across_modules_rejected(self, tmp_path,
+                                                         capsys):
+        cfg = write_config(
+            tmp_path, BASE + modules_toml('["a"]', "X")
+            + modules_toml('["main", "a"]', "Y"))
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
-        assert "duplicate entrance name(s) main" in capsys.readouterr().err
+        assert "duplicate entrance name(s) a across modules" \
+            in capsys.readouterr().err
 
-    def test_entrances_are_stripped(self, tmp_path):
-        cfg = write_config(tmp_path, BASE + 'entrances = [" main ", "proc"]\n')
-        assert load_toml(cfg)["entrances"] == ["main", "proc"]
+    def test_duplicate_module_names_rejected(self, tmp_path, capsys):
+        cfg = write_config(
+            tmp_path, BASE + modules_toml('["a"]') + modules_toml('["b"]'))
+        with pytest.raises(SystemExit) as exc:
+            load_toml(cfg)
+        assert exc.value.code == 1
+        assert "duplicate module name(s) M" in capsys.readouterr().err
+
+    def test_entrances_flatten_in_module_order(self, tmp_path):
+        cfg = write_config(
+            tmp_path, BASE + modules_toml('[" main "]', "X")
+            + modules_toml('["proc", "task"]', "Y"))
+        config = load_toml(cfg)
+        # module order, then in-module order; names stripped
+        assert config["entrances"] == ["main", "proc", "task"]
+        assert [m["name"] for m in config["modules"]] == ["X", "Y"]
 
     def test_invalid_format_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, MINIMAL + 'format = "pdf"\n')
+        cfg = write_config(tmp_path, BASE + 'format = "pdf"\n' + ONE_MODULE)
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
         assert "invalid format" in capsys.readouterr().err
 
     def test_invalid_ai_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, MINIMAL + 'ai = "yes"\n')
+        cfg = write_config(tmp_path, BASE + 'ai = "yes"\n' + ONE_MODULE)
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
         assert "invalid ai" in capsys.readouterr().err
 
     def test_unknown_top_level_key_rejected(self, tmp_path, capsys):
-        cfg = write_config(tmp_path, MINIMAL + 'group_by = "file"\n')
+        cfg = write_config(tmp_path, BASE + 'group_by = "file"\n'
+                           + ONE_MODULE)
         with pytest.raises(SystemExit) as exc:
             load_toml(cfg)
         assert exc.value.code == 1
@@ -117,6 +190,8 @@ class TestConfig:
         cfg = write_config(tmp_path, ARCHDESIGN_CONFIG_TEMPLATE)
         config = load_toml(cfg)
         assert config["type"] == "archdesign"
+        assert config["modules"] == [{"name": "Main module",
+                                      "entrances": ["main"]}]
         assert config["entrances"] == ["main"]
         assert config["format"] == "docx"
         assert config["ai"] == "off"
@@ -131,7 +206,7 @@ class TestStage1Extract:
         cfg = write_config(
             tmp_path,
             'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
-            f"entrances = {entrances}\n")
+            + modules_toml(entrances))
         with pytest.raises(NotImplementedError, match="stage 4"):
             archdesign.run(cfg, {})
         with open(_cache_file(str(tmp_path / "adcache")), encoding="utf-8") as f:
@@ -247,7 +322,7 @@ void always(void) { plain_call(); }
 
     def test_missing_root_dir_fails(self, tmp_path, capsys):
         cfg = write_config(tmp_path, 'type = "archdesign"\nroot_dir = "nope"\n'
-                           'entrances = ["main"]\n')
+                           + ONE_MODULE)
         with pytest.raises(SystemExit) as exc:
             archdesign.run(cfg, {})
         assert exc.value.code == 1
@@ -451,7 +526,7 @@ class TestValidateEntrances:
         (tmp_path / "main.c").write_text("int main(void) { return 0; }\n",
                                          encoding="utf-8")
         cfg = write_config(tmp_path, 'type = "archdesign"\nroot_dir = "."\n'
-                           'cache_dir = "adcache"\nentrances = ["ghost"]\n')
+                           'cache_dir = "adcache"\n' + modules_toml('["ghost"]'))
         with pytest.raises(SystemExit) as exc:
             archdesign.run(cfg, {})
         assert exc.value.code == 1
@@ -472,7 +547,7 @@ def _stage2(tmp_path, files: dict[str, str],
     cfg = write_config(
         tmp_path,
         'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
-        f"entrances = {entrances}\n")
+        + modules_toml(entrances))
     with pytest.raises(NotImplementedError, match="stage 4"):
         archdesign.run(cfg, {})
     with open(_cache_file(str(tmp_path / "adcache"), "fathers"),
@@ -628,6 +703,31 @@ void main(void) { b_side(); }
         assert rows[0]["file"].endswith("main.c")   # static shadow wins
         assert rows[1]["file"].endswith("other.c")  # unique match
 
+    def test_multi_file_son_rows_one_per_candidate(self, tmp_path):
+        """A son defined in several TUs (per-platform implementations) is
+        not external: the occurrence yields one row per file, sorted, each
+        carrying the occurrence's own condition — never a null."""
+        data = self._stage2(tmp_path, {
+            "main.c": """
+void main(void)
+{
+#ifdef ZONE
+    dup();
+#endif
+}
+""",
+            "z_b_dup.c": "#ifdef PLAT_B\nvoid dup(void){}\n#endif\n",
+            "a_c_dup.c": "#ifdef PLAT_A\nvoid dup(void){}\n#endif\n",
+        })
+        rows = data["fathers"][0]["call_sites"]
+        assert [r["son"] for r in rows] == ["dup", "dup"]
+        assert [os.path.basename(r["file"]) for r in rows] == \
+            ["a_c_dup.c", "z_b_dup.c"]              # sorted, one per file
+        assert rows[0]["file"] != rows[1]["file"]
+        # both rows carry the call site's condition, not the definitions'
+        for row in rows:
+            assert row["condition"] == {"guards": ["ZONE"], "arms": []}
+
     def test_fathers_shape_and_order(self, tmp_path):
         (tmp_path / "second.c").write_text("int run(void){ return 0; }\n",
                                            encoding="utf-8")
@@ -638,8 +738,42 @@ void main(void) { b_side(); }
         assert data["entrances"] == ["run", "main"]
         assert [f["name"] for f in data["fathers"]] == ["run", "main"]
         for father in data["fathers"]:
-            assert set(father) == {"name", "file", "call_sites"}
+            assert set(father) == {"name", "file", "call_sites", "callers"}
             assert os.path.isabs(father["file"])
+
+    def test_callers_are_deduped_name_lists(self, tmp_path):
+        data = self._stage2(tmp_path, {
+            "proc.c": "void proc(void){ helper(); }\n"
+                      "void helper(void){}\nvoid solo(void){}\n",
+            "task1.c": "void task(void){ proc(); proc(); } "
+                       "void other(void){ proc(); }\n",
+            "task2.c": "void late(void){ proc(); }\n",
+        }, entrances='["proc", "solo"]')
+        by_name = {f["name"]: f for f in data["fathers"]}
+        # unique names, first appearance over the sorted-file walk; the
+        # double call inside task() collapses, helper (not an entrance)
+        # never appears
+        assert by_name["proc"]["callers"] == ["task", "other", "late"]
+        assert by_name["solo"]["callers"] == []   # nobody calls him
+
+    def test_callers_ignore_commented_and_ungated_noise(self, tmp_path):
+        data = self._stage2(tmp_path, {
+            "proc.c": "#ifdef ZONE\nvoid proc(void){}\n#endif\n",
+            "task.c": """
+void task(void)
+{
+    // proc();   <- commented out, invisible
+    if (flag)
+#ifdef WRAP
+        proc();
+#endif
+}
+""",
+            "main.c": "int main(void){ return 0; }\n",
+        }, entrances='["proc"]')
+        by_name = {f["name"]: f for f in data["fathers"]}
+        # names only: the guard wrapping the call is not recorded here
+        assert by_name["proc"]["callers"] == ["task"]
 
 
 class TestStage2xArms:
@@ -1164,7 +1298,7 @@ class TestFreshnessGate:
         return write_config(
             tmp_path,
             'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
-            f"entrances = {entrances}\n")
+            + modules_toml(entrances))
 
     def _run(self, cfg):
         with pytest.raises(NotImplementedError, match="stage 4"):
@@ -1333,7 +1467,7 @@ class TestDispatchIntegration:
         proj, cfg_dir = make_project(tmp_path)
         write_config(cfg_dir, 'type = "archdesign"\n'
                        f'root_dir = {os.path.relpath(str(proj), str(cfg_dir))!r}\n'
-                       'cache_dir = "adcache"\nentrances = ["a"]\n')
+                       'cache_dir = "adcache"\n' + modules_toml('["a"]'))
         with pytest.raises(SystemExit) as exc:
             dispatch(str(cfg_dir / "swift-doc.toml"))
         assert exc.value.code == 1

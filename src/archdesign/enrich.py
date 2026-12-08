@@ -149,6 +149,10 @@ def run_enrich(records: list[dict], fathers: list[dict], root_dir: str,
             # belt flush: lands a description caught between assignment
             # and the per-response write, so the report below is exact
             write_json(cache_path, {**header, "functions": records})
+            logger.info("archdesign: enrich interrupted — %s/%s son records "
+                        "described, everything saved to %s; the undescribed "
+                        "sons retry next run",
+                        described, len(targets), cache_path)
             raise
         failed = len(targets) - described
         logger.info("archdesign: described %s/%s son records%s",

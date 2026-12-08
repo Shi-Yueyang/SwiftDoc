@@ -25,9 +25,19 @@ holds two outermost-first lists, both keys on every row:
 
 Calls of the extraction baseline (``_IGNORED_CALLS``) produce no rows.
 
+Each father record also carries ``callers`` — the unique in-tree function
+names that call him, from a reverse pass over the raw trees (shared with the
+forward walk). The document cites callers by name only, so this one field is
+stored as a deduped name list, no conditions; see ``_find_callers``.
+
 One row per textual call occurrence, source order (collapsing repeats is
 docgen's job). Each son name is joined against the stage-1 functions cache
-into ``(son, file)`` — ``file: null`` marks an external son. Entrance
+into ``(son, file)``: the father's own TU wins (statics), then a unique
+tree definition; a name defined in several TUs — the per-platform
+implementation pattern — yields **one row per file**, sorted, all sharing
+the occurrence's condition, so no build's implementation is dropped and
+every variant joins a description in stage 3. ``file: null`` marks a son
+defined only outside the tree. Entrance
 resolution already hard-failed in ``validate_entrances``: every name here
 exists in exactly one file, so the loop has no error branches. The file
 rewrites every run that misses the freshness gate (its header's
@@ -52,7 +62,7 @@ from archdesign.guards import (
 )
 from shared.cache import write_json
 from shared.parser.functions import _IGNORED_CALLS
-from shared.utils import fail, iter_progress
+from shared.utils import fail, find_identifier, iter_progress
 
 logger = logging.getLogger(__name__)
 
@@ -251,20 +261,57 @@ def _son_name(call) -> str | None:
     return None if name == "defined" else name
 
 
-def _resolve_son(name: str, father_file: str,
-                 files_by_name: dict[str, set[str]]) -> str | None:
-    """The son's file: his own TU's definition wins (static functions), then
-    the sole definition in the tree; none → ``None`` (external)."""
+def _resolve_sons(name: str, father_file: str,
+                  files_by_name: dict[str, set[str]]) -> list[str | None]:
+    """The files a call to *name* binds to: the father's own TU wins (static
+    functions), then the sole definition in the tree; a name defined in
+    several TUs resolves to **every** file (sorted) — one row each, the
+    platform-variant implementations of one call, none external; no
+    definition in the tree → ``[None]`` (external)."""
     files = files_by_name.get(name)
     if not files:
-        return None
+        return [None]
     if father_file in files:
-        return father_file
+        return [father_file]
     if len(files) == 1:
-        return next(iter(files))
+        return [next(iter(files))]
     logger.debug('son "%s" has definitions in %d files, none in the '
-                 "father's — recording him as external", name, len(files))
-    return None
+                 "father's — one row per candidate file", name, len(files))
+    return sorted(files)
+
+
+def _def_name(func_node) -> str | None:
+    """A function_definition's own name, or None when the tree has none."""
+    declarator = func_node.child_by_field_name("declarator")
+    ident = find_identifier(declarator) if declarator is not None else None
+    return _text(ident) if ident is not None else None
+
+
+def _find_callers(entrances: list[str], records: list[dict],
+                  tree_for) -> dict[str, list[str]]:
+    """Who calls each entrance, from a reverse pass over the raw trees.
+
+    Deliberately thin: the document cites a father's callers by name, so the
+    product is a deduped **name list** per entrance — no conditions, no
+    per-occurrence rows (the single collapsed field of ``fathers.json``;
+    the raw shape stays re-derivable from source). Order is first
+    appearance over the sorted-file, byte-order walk. Shared trees: files
+    the father walks already parsed are not re-parsed.
+    """
+    entrance_set = set(entrances)
+    callers: dict[str, list[str]] = {name: [] for name in entrances}
+    files = sorted({record["file"] for record in records})
+    for _idx, _total, file in iter_progress(files, "Finding callers"):
+        root = tree_for(file).root_node
+        for func_node in _function_defs(root, None):
+            caller = _def_name(func_node)
+            if caller is None:
+                continue
+            for call in _call_nodes(func_node):
+                son = _son_name(call)
+                if son in entrance_set and caller not in callers[son]:
+                    callers[son].append(caller)
+    return callers
 
 
 def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
@@ -303,13 +350,19 @@ def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
                 son = _son_name(call)
                 if son is None or son in _IGNORED_CALLS:
                     continue
-                sites.append({
-                    "son": son,
-                    "file": _resolve_son(son, file, files_by_name),
-                    "condition": _condition_of_call(call),
-                })
+                condition = _condition_of_call(call)
+                for son_file in _resolve_sons(son, file, files_by_name):
+                    sites.append({
+                        "son": son,
+                        "file": son_file,
+                        "condition": condition,
+                    })
         total_sites += len(sites)
         fathers.append({"name": name, "file": file, "call_sites": sites})
+
+    callers_by_name = _find_callers(entrances, records, tree_for)
+    for father in fathers:
+        father["callers"] = callers_by_name[father["name"]]
 
     cache_path = _cache_path(cache_dir, root_dir, "fathers")
     write_json(cache_path, {"version": VERSION, "code_stamp": code_stamp,
