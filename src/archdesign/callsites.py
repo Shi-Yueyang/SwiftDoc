@@ -30,14 +30,17 @@ docgen's job). Each son name is joined against the stage-1 functions cache
 into ``(son, file)`` — ``file: null`` marks an external son. Entrance
 resolution already hard-failed in ``validate_entrances``: every name here
 exists in exactly one file, so the loop has no error branches. The file
-rewrites every run: the walk is tree-sitter only, no AI cost, so guard and
-arm edits need no invalidation machinery.
+rewrites every run that misses the freshness gate (its header's
+``code_stamp`` + ``entrances`` are the gate's stage-2 test; when both
+match, the cached fathers go straight to stage 3) — the walk is
+tree-sitter only, no AI cost, so guard and arm edits need no
+invalidation machinery either way.
 """
 
 import logging
-import os
 
 from _version import VERSION
+from archdesign.extract import _cache_path
 from archdesign.guards import (
     _CHAIN_TYPES,
     _ancestor_path,
@@ -49,7 +52,7 @@ from archdesign.guards import (
 )
 from shared.cache import write_json
 from shared.parser.functions import _IGNORED_CALLS
-from shared.utils import build_cache_name, fail, iter_progress
+from shared.utils import fail, iter_progress
 
 logger = logging.getLogger(__name__)
 
@@ -265,12 +268,14 @@ def _resolve_son(name: str, father_file: str,
 
 
 def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
-                  cache_dir: str) -> list[dict]:
+                  cache_dir: str, code_stamp: str) -> list[dict]:
     """Analyze depth-1 call sites for every entrance and write fathers.json.
 
     Returns the father records — the exact list persisted, per the data flow
     rule (caches are the cross-run contract; later stages in this run take
-    this list, never a reload of the file).
+    this list, never a reload of the file). The header's ``code_stamp`` and
+    ``entrances`` together are the freshness gate's stage-2 condition: a
+    later run reuses this file only when both equal its own inputs.
     """
     files_by_name: dict[str, set[str]] = {}
     for record in records:
@@ -306,9 +311,9 @@ def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
         total_sites += len(sites)
         fathers.append({"name": name, "file": file, "call_sites": sites})
 
-    cache_path = os.path.join(
-        cache_dir, f"{build_cache_name(root_dir, 'archdesign')}_fathers.json")
-    write_json(cache_path, {"version": VERSION, "fathers": fathers})
+    cache_path = _cache_path(cache_dir, root_dir, "fathers")
+    write_json(cache_path, {"version": VERSION, "code_stamp": code_stamp,
+                            "entrances": entrances, "fathers": fathers})
     logger.debug("archdesign: %s fathers, %s call sites -> %s",
                  len(fathers), total_sites, cache_path)
     return fathers

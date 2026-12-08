@@ -142,8 +142,9 @@ class TestStage1Extract:
             tmp_path,
             "void helper(int *out) { (void)out; }\n"
             "int main(void) { helper(0); return 0; }\n")
-        assert set(data) == {"version", "functions"}
+        assert set(data) == {"version", "code_stamp", "functions"}
         assert data["version"]
+        assert len(data["code_stamp"]) == 64  # sha-256 hex
         by_name = {r["name"]: r for r in data["functions"]}
         assert set(by_name) == {"helper", "main"}
         record = by_name["main"]
@@ -633,7 +634,8 @@ void main(void) { b_side(); }
         data = self._stage2(tmp_path, {
             "main.c": "void main(void){ }\n",
         }, entrances='["run", "main"]')
-        assert set(data) == {"version", "fathers"}
+        assert set(data) == {"version", "code_stamp", "entrances", "fathers"}
+        assert data["entrances"] == ["run", "main"]
         assert [f["name"] for f in data["fathers"]] == ["run", "main"]
         for father in data["fathers"]:
             assert set(father) == {"name", "file", "call_sites"}
@@ -909,7 +911,7 @@ class TestStage1DescriptionCarry:
         src.write_text("void f(void) { old_call(); }\n"
                        "void main(void) { f(); }\n", encoding="utf-8")
         cache = str(tmp_path / "adc")
-        run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
         path = _cache_file(cache)
         with open(path, encoding="utf-8") as fh:
             data = json.load(fh)
@@ -917,24 +919,24 @@ class TestStage1DescriptionCarry:
              if r["name"] == "f")["ai_desc"] = "调用旧接口"
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(data, fh)
-        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
         assert next(r for r in records
                     if r["name"] == "f")["ai_desc"] == "调用旧接口"
         # a body edit drops it: absence is the retry queue
         src.write_text("void f(void) { new_call(); }\n"
                        "void main(void) { f(); }\n", encoding="utf-8")
-        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
         assert "ai_desc" not in next(r for r in records if r["name"] == "f")
 
     def test_corrupt_previous_cache_fails(self, tmp_path, capsys):
         from archdesign.extract import run_extract
         (tmp_path / "a.c").write_text("void main(void) {}\n", encoding="utf-8")
         cache = str(tmp_path / "adc")
-        run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
         with open(_cache_file(cache), "w", encoding="utf-8") as fh:
             fh.write("{ not json")
         with pytest.raises(SystemExit) as exc:
-            run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+            run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
         assert exc.value.code == 1
         assert "corrupt archdesign functions cache" in capsys.readouterr().err
 
@@ -959,8 +961,8 @@ class TestStage3Enrich:
         from archdesign.extract import run_extract
         (tmp_path / "main.c").write_text(self.SRC, encoding="utf-8")
         cache = str(tmp_path / "adc")
-        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
-        fathers = run_callsites(str(tmp_path), ["main"], records, cache)
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache, "s1")
         return records, fathers, cache
 
     def _enrich(self, tmp_path, monkeypatch, response="描述", ai="on"):
@@ -972,7 +974,7 @@ class TestStage3Enrich:
             return response(prompt) if callable(response) else response
         monkeypatch.setattr("archdesign.enrich.call_ai_from_config", fake)
         records, fathers, cache = self._prepare(tmp_path)
-        out = run_enrich(records, fathers, str(tmp_path), cache, ai)
+        out = run_enrich(records, fathers, str(tmp_path), cache, ai, "s1")
         return out, calls, cache
 
     def test_ai_off_skips_the_stage_entirely(self, tmp_path, monkeypatch):
@@ -982,8 +984,15 @@ class TestStage3Enrich:
         with open(_cache_file(cache), encoding="utf-8") as fh:
             assert json.load(fh)["functions"] == out
 
-    def test_scope_is_the_undescribed_son_set(self, tmp_path, monkeypatch):
-        out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+    def test_scope_is_the_undescribed_son_set(self, tmp_path, monkeypatch,
+                                              caplog):
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        # a perfect run: one INFO summary, no failure lines
+        summaries = [r.getMessage() for r in caplog.records
+                     if "described 3/3 son records" in r.getMessage()]
+        assert len(summaries) == 1
+        assert not any("retry" in m for m in summaries)
         # son_a once, each son_b variant once; the entrance, the uncalled
         # function, and the external son are never paid for
         assert len(calls) == 3
@@ -1005,17 +1014,47 @@ class TestStage3Enrich:
         records, fathers, cache = self._prepare(tmp_path)
         next(r for r in records
              if r["name"] == "son_a")["ai_desc"] = "已有"
-        out = run_enrich(records, fathers, str(tmp_path), cache, "on")
+        out = run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
         by_name = {(r["name"], tuple(r["guards"])): r for r in out}
         assert by_name[("son_a", ())]["ai_desc"] == "已有"
         assert by_name[("son_b", ("PLAT_A",))]["ai_desc"] == "新"
 
-    def test_failure_leaves_the_field_absent(self, tmp_path, monkeypatch):
+    def test_failure_leaves_the_field_absent(self, tmp_path, monkeypatch,
+                                             caplog):
         from shared.ai import AI_FAILED
-        out, calls, _cache = self._enrich(
-            tmp_path, monkeypatch, response=AI_FAILED)
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            out, calls, _cache = self._enrich(
+                tmp_path, monkeypatch, response=AI_FAILED)
         assert len(calls) == 3
         assert all("ai_desc" not in r for r in out)
+        # every failure speaks at INFO: the name and file
+        failures = [r.getMessage() for r in caplog.records
+                    if "ai call failed" in r.getMessage()]
+        assert len(failures) == 3
+        assert any("son_a in" in m for m in failures)
+        summary = [r.getMessage() for r in caplog.records
+                   if "described 0/3" in r.getMessage()]
+        assert summary and "3 will retry next run" in summary[0]
+
+    def test_summary_counts_only_real_failures(self, tmp_path, monkeypatch,
+                                               caplog):
+        from shared.ai import AI_FAILED
+
+        def half(prompt):
+            return "答" if "函数名：son_a" in prompt else AI_FAILED
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config", half)
+        from archdesign.enrich import run_enrich
+        records, fathers, cache = self._prepare(tmp_path)
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        summaries = [r.getMessage() for r in caplog.records
+                     if "son records" in r.getMessage()
+                     and "interrupted" not in r.getMessage()]
+        assert any("described 1/3 son records — 2 will retry next run"
+                   in m for m in summaries)
+        # the described son is never named as a failure
+        assert not [r for r in caplog.records
+                    if "son_a in" in r.getMessage()]
 
     def test_empty_response_leaves_the_field_absent(
             self, tmp_path, monkeypatch):
@@ -1054,12 +1093,12 @@ class TestStage3Enrich:
             f"void fat(void) {{\n{padding}    tail_marker();\n}}\n"
             "void main(void) { fat(); }\n", encoding="utf-8")
         cache = str(tmp_path / "adc")
-        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
-        fathers = run_callsites(str(tmp_path), ["main"], records, cache)
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache, "s1")
         calls = []
         monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
                             lambda p: calls.append(p) or "描述")
-        run_enrich(records, fathers, str(tmp_path), cache, "on")
+        run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
         assert "pad0();" in calls[0]
         assert "tail_marker" not in calls[0]
 
@@ -1075,7 +1114,7 @@ class TestStage3Enrich:
         monkeypatch.setattr("archdesign.enrich.call_ai_from_config", flaky)
         records, fathers, cache = self._prepare(tmp_path)
         with pytest.raises(RuntimeError):
-            run_enrich(records, fathers, str(tmp_path), cache, "on")
+            run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
         # the first response reached disk before the run died; the next
         # run grafts it and pays only for the rest
         with open(_cache_file(cache), encoding="utf-8") as fh:
@@ -1097,7 +1136,7 @@ class TestStage3Enrich:
         records, fathers, cache = self._prepare(tmp_path)
         with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
             with pytest.raises(KeyboardInterrupt):
-                run_enrich(records, fathers, str(tmp_path), cache, "on")
+                run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
         with open(_cache_file(cache), encoding="utf-8") as fh:
             saved = json.load(fh)["functions"]
         assert sum(1 for r in saved if r.get("ai_desc") == "答") == 1
@@ -1109,6 +1148,157 @@ class TestStage3Enrich:
         out, _calls, cache = self._enrich(tmp_path, monkeypatch)
         with open(_cache_file(cache), encoding="utf-8") as fh:
             assert json.load(fh)["functions"] == out
+
+
+class TestFreshnessGate:
+    """Unchanged code + unchanged entrances ⇒ stages 1-2 hand their caches
+    to stage 3 instead of running; a stamp miss re-runs them and the graft
+    keeps every paid description of an untouched body."""
+
+    SRC = ("int son(void) { return 1; }\n"
+           "int main(void) { return son(); }\n")
+
+    def _project(self, tmp_path, entrances='["main"]', source=None):
+        (tmp_path / "main.c").write_text(source or self.SRC,
+                                         encoding="utf-8")
+        return write_config(
+            tmp_path,
+            'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
+            f"entrances = {entrances}\n")
+
+    def _run(self, cfg):
+        with pytest.raises(NotImplementedError, match="stage 4"):
+            archdesign.run(cfg, {})
+
+    def _load(self, cache_dir, kind="functions"):
+        with open(_cache_file(cache_dir, kind), encoding="utf-8") as fh:
+            return json.load(fh)
+
+    def _canary(self, cache_dir, kind="functions"):
+        """Add a record no extract could produce: only an untouched cache
+        (a gate hit) can still carry it."""
+        data = self._load(cache_dir, kind)
+        data[kind].append({"name": "canary", "file": "gone.c",
+                           "return_type": "int", "inputs": [],
+                           "normalized_body": "", "guards": [],
+                           "call_sites": []})
+        with open(_cache_file(cache_dir, kind), "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+
+    # ── the digest ──────────────────────────────────────────────────
+
+    def test_stamp_is_content_sensitive(self, tmp_path):
+        from archdesign.pipeline import code_stamp
+        cfg = self._project(tmp_path)  # noqa: creates main.c
+        first = code_stamp(str(tmp_path))
+        assert code_stamp(str(tmp_path)) == first
+        # a touch changes mtime, never the digest
+        st = os.stat(str(tmp_path / "main.c"))
+        os.utime(str(tmp_path / "main.c"), (st.st_atime, st.st_mtime - 1000))
+        assert code_stamp(str(tmp_path)) == first
+        # an edit flips it
+        (tmp_path / "main.c").write_text(self.SRC + "int x(void) { return 0; }\n",
+                                         encoding="utf-8")
+        assert code_stamp(str(tmp_path)) != first
+        # so does an added file — .h included, extraction reads them
+        (tmp_path / "types.h").write_text("typedef int u32;\n",
+                                          encoding="utf-8")
+        assert code_stamp(str(tmp_path)) != first
+
+    # ── the gate ────────────────────────────────────────────────────
+
+    def test_headers_carry_stamp_and_entrances(self, tmp_path):
+        cfg = self._project(tmp_path)
+        self._run(cfg)
+        from archdesign.pipeline import code_stamp
+        stamp = code_stamp(str(tmp_path))
+        assert self._load(str(tmp_path / "adcache"))["code_stamp"] == stamp
+        fathers = self._load(str(tmp_path / "adcache"), "fathers")
+        assert fathers["code_stamp"] == stamp
+        assert fathers["entrances"] == ["main"]
+
+    def test_second_run_skips_stages_and_reports(self, tmp_path, caplog):
+        cfg = self._project(tmp_path)
+        self._run(cfg)
+        self._canary(str(tmp_path / "adcache"))
+        with caplog.at_level(logging.INFO, logger="archdesign.pipeline"):
+            self._run(cfg)
+        assert any("stages 1-2 skipped" in r.getMessage()
+                   for r in caplog.records)
+        # extract never ran: the cache kept its alien record
+        assert any(r["name"] == "canary"
+                   for r in self._load(str(tmp_path / "adcache"))["functions"])
+
+    def test_code_edit_reruns_but_keeps_descriptions(
+            self, tmp_path, monkeypatch):
+        from archdesign.enrich import run_enrich
+        from archdesign.extract import run_extract
+        from archdesign.pipeline import code_stamp
+        from archdesign.callsites import run_callsites
+        (tmp_path / "main.c").write_text(self.SRC, encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml",
+                              code_stamp(str(tmp_path)))
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache,
+                                code_stamp(str(tmp_path)))
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: "取常数")
+        run_enrich(records, fathers, str(tmp_path), cache, "on",
+                   code_stamp(str(tmp_path)))
+        # an edit elsewhere: son untouched, main gains a local
+        (tmp_path / "main.c").write_text(
+            "int son(void) { return 1; }\n"
+            "int main(void) { int r = son(); return r + 1; }\n",
+            encoding="utf-8")
+        stamp2 = code_stamp(str(tmp_path))
+        records2 = run_extract(str(tmp_path), cache, ["main"], "cfg.toml",
+                               stamp2)
+        assert next(r for r in records2
+                    if r["name"] == "son")["ai_desc"] == "取常数"
+        # the edited body carries no description: absent is the retry queue
+        assert "ai_desc" not in next(r for r in records2
+                                     if r["name"] == "main")
+
+    def test_entrances_edit_reruns_stages(self, tmp_path):
+        cfg = self._project(tmp_path)
+        self._run(cfg)
+        self._canary(str(tmp_path / "adcache"))
+        self._project(tmp_path, entrances='["main", "son"]')
+        self._run(cfg)
+        # the gate missed (entrances differ) — extract rewrote the cache
+        assert not any(r["name"] == "canary"
+                       for r in self._load(str(tmp_path / "adcache"))["functions"])
+
+    # ── the skip path is not a bypass ───────────────────────────────
+
+    def test_skip_still_validates_entrances(self, tmp_path, capsys):
+        cfg = self._project(tmp_path)
+        self._run(cfg)
+        # gate-identical headers, but main's record is gone from the cache:
+        # a loaded-cache run must still die on an unresolvable entrance
+        path = _cache_file(str(tmp_path / "adcache"))
+        data = self._load(str(tmp_path / "adcache"))
+        data["functions"] = [r for r in data["functions"]
+                             if r["name"] != "main"]
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        capsys.readouterr()  # drop run 1's output
+        with pytest.raises(SystemExit) as exc:
+            self._run(cfg)
+        assert exc.value.code == 1
+        assert 'entrance "main" not found' in capsys.readouterr().err
+
+    def test_corrupt_cache_fails_never_silent_rerun(self, tmp_path, capsys):
+        cfg = self._project(tmp_path)
+        self._run(cfg)
+        with open(_cache_file(str(tmp_path / "adcache")), "w",
+                  encoding="utf-8") as fh:
+            fh.write("{ broken")
+        capsys.readouterr()
+        with pytest.raises(SystemExit) as exc:
+            self._run(cfg)
+        assert exc.value.code == 1
+        assert "corrupt archdesign cache" in capsys.readouterr().err
 
 
 class TestInMemoryHandoff:
@@ -1129,8 +1319,8 @@ class TestInMemoryHandoff:
             "}\n",
             encoding="utf-8")
         cache = str(tmp_path / "adcache")
-        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
-        fathers = run_callsites(str(tmp_path), ["main"], records, cache)
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache, "s1")
         with open(_cache_file(cache, "functions"), encoding="utf-8") as f:
             assert json.load(f)["functions"] == records
         with open(_cache_file(cache, "fathers"), encoding="utf-8") as f:

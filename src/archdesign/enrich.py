@@ -10,14 +10,17 @@ Stage 1's graft rule guarantees a present ``ai_desc`` describes this
 exact body, so there is nothing to re-check: every son record **lacking**
 ``ai_desc`` gets one AI call, and only a successful call writes the
 field. A failure (retries exhausted in ``shared/ai.py``) leaves the
-absence — the next run enriches it again; no failure marker is ever
+absence — logged at INFO per record and tallied in the stage's INFO
+summary — the next run enriches it again; no failure marker is ever
 cached.
 
 Enrich is the sole writer of ``ai_desc``: it mutates the live records
 and atomically rewrites the functions cache **after every AI response**,
 so an interrupt never loses a paid description — the next run's stage-1
 graft carries whatever landed. A final rewrite closes the stage, leaving
-written file equal to returned records, per the data flow rule.
+written file equal to returned records, per the data flow rule. Every
+rewrite carries stage 1's ``code_stamp`` header through unchanged:
+enrichment and the freshness gate stay orthogonal.
 
 The prompt anchors on the record's ``return_type`` + ``inputs``, then
 the **readable body re-derived from the raw tree** — ``normalized_body``
@@ -29,14 +32,14 @@ function accomplishes from its father's perspective, 简洁中文、不超过
 """
 
 import logging
-import os
 from textwrap import dedent
 
 from _version import VERSION
+from archdesign.extract import _cache_path
 from archdesign.guards import _function_defs, body_key, load_raw_tree
 from shared.ai import AI_FAILED, call_ai_from_config
 from shared.cache import write_json
-from shared.utils import build_cache_name, iter_progress
+from shared.utils import iter_progress
 
 logger = logging.getLogger(__name__)
 
@@ -105,15 +108,15 @@ def _prompt(record: dict, body: str) -> str:
 
 
 def run_enrich(records: list[dict], fathers: list[dict], root_dir: str,
-               cache_dir: str, ai: str) -> list[dict]:
+               cache_dir: str, ai: str, code_stamp: str) -> list[dict]:
     """Describe every son record lacking ``ai_desc``, persisting after each
     AI response; ``ai = "off"`` skips the stage entirely — carried
-    descriptions survive untouched."""
+    descriptions survive untouched. Every rewrite carries stage 1's
+    ``code_stamp`` header along, so enriching never invalidates the gate."""
     if ai != "on":
         return records
-    cache_path = os.path.join(
-        cache_dir,
-        f"{build_cache_name(root_dir, 'archdesign')}_functions.json")
+    cache_path = _cache_path(cache_dir, root_dir, "functions")
+    header = {"version": VERSION, "code_stamp": code_stamp}
     targets = _son_records(records, fathers)
     if targets:
         sources = _body_sources({r["file"] for r in targets})
@@ -135,20 +138,22 @@ def run_enrich(records: list[dict], fathers: list[dict], root_dir: str,
                 if text and text != AI_FAILED:
                     record[_DESC_FIELD] = text
                     described += 1
+                else:
+                    logger.info(
+                        "%s in %s -- ai call failed",
+                        record["name"], record["file"])
                 # atomic rewrite after every response: a paid answer never
                 # dies with an interrupt, the next run grafts what landed
-                write_json(cache_path,
-                           {"version": VERSION, "functions": records})
+                write_json(cache_path, {**header, "functions": records})
         except KeyboardInterrupt:
             # belt flush: lands a description caught between assignment
             # and the per-response write, so the report below is exact
-            write_json(cache_path, {"version": VERSION, "functions": records})
-            logger.info("archdesign: enrich interrupted — %s/%s son records "
-                        "described, every one saved to %s (re-run picks up "
-                        "the rest)", described, len(targets), cache_path)
+            write_json(cache_path, {**header, "functions": records})
             raise
-        logger.debug("archdesign: described %s/%s son records",
-                     described, len(targets))
+        failed = len(targets) - described
+        logger.info("archdesign: described %s/%s son records%s",
+                    described, len(targets),
+                    f" — {failed} will retry next run" if failed else "")
 
-    write_json(cache_path, {"version": VERSION, "functions": records})
+    write_json(cache_path, {**header, "functions": records})
     return records

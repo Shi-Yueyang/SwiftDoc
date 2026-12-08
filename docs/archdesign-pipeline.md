@@ -1,9 +1,11 @@
 # archdesign Pipeline Design
 
-Status: **stages 1-3 implemented** — record-guard extraction with the
-description graft and the entrance gate, call-site analysis with guards
-and runtime arms, and AI enrichment of the son set; `pipeline.run()`
-raises `NotImplementedError` for stage 4 (docgen).
+Status: **stages 1-3 implemented, behind a freshness gate** — record-guard
+extraction with the description graft and the entrance gate, call-site
+analysis with guards and runtime arms, and AI enrichment of the son set;
+unchanged code and entrances make stages 1-2 hand their caches to stage 3
+instead of running; `pipeline.run()` raises `NotImplementedError` for
+stage 4 (docgen).
 Sample config: `examples/ad-example-ato/archdesign.toml`.
 Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
@@ -66,6 +68,30 @@ entrances = [
 ```
 config ─► extract ─► call-site analysis (guards + arms) ─► AI enrich ─► docgen
 ```
+
+### Freshness gate
+
+Stages 1-2 run only when their inputs changed. `pipeline.code_stamp`
+digests the project: SHA-256 over the sorted `(path, bytes)` of every
+walked `.c`/`.h` under `root_dir` — exactly the set the two stages
+consume — salted with the tool `VERSION`. Any content add, delete,
+rename, or edit flips the digest; a touch does not; a version bump
+invalidates every cache by construction.
+
+The digest rides the cache headers: `code_stamp` in `functions.json`,
+`code_stamp` + the `entrances` list in `fathers.json`. A run whose stamp
+matches both headers **and** whose entrances equal the recorded list
+skips stages 1-2 wholesale: it loads the two caches and hands the live
+objects to stage 3 — the caches are the cross-run contract, exactly what
+they are for. Absent caches are a first run (plain re-extraction);
+corrupt ones abort the run rather than silently voiding paid
+descriptions. The skip path still runs `validate_entrances` — a typo is
+fatal whether or not extraction did. There is no force key: deleting the
+cache directory is the reset.
+
+A stamp miss is never an AI cost cliff: stage 1's graft rewrites the
+cache on body-text equality, so an edit re-pays enrichment only for the
+bodies that actually changed.
 
 ### Stage 1 — Extract
 
@@ -291,16 +317,19 @@ Flat files directly in the shared cache dir, one name format:
 isolation boundary: record-guard-mode bytes and collapse-mode bytes for one
 project never share a file.
 
-Every file carries `"version"`. The design holds **no hashes**: description
-staleness is decided at extraction time by body-text equality — the
-archdesign-local stage-1 graft rule — not by a seal an enrich step must
-verify. Nothing needs invalidation logic beyond that: stage 2's raw walk is
-cheap and AI-free, so `fathers.json` is rewritten every run.
+Every file carries `"version"` and the gate's `"code_stamp"` header (plus
+`"entrances"` in `fathers.json`). The design holds **no per-record
+hashes**: description staleness is decided at extraction time by
+body-text equality — the archdesign-local stage-1 graft rule — not by a
+seal an enrich step must verify. The single project-wide digest exists
+only to skip re-analysis; it never judges an individual body. Nothing
+needs invalidation logic beyond the gate: stage 2's raw walk is cheap and
+AI-free, so `fathers.json` rewrites on every gate miss.
 
 | File | Contents | Lifetime |
 |---|---|---|
-| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc`, the one enrich field, present only when it describes the record's current body. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | rewritten every run; `ai_desc` carried by the stage-1 body-equality rule, then rewritten by enrich with the described records |
-| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence in source order, each `{son, file (null → external), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists; unresolved entrances never reach it — validation aborted the run; header `version` | rewritten every run |
+| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc`, the one enrich field, present only when it describes the record's current body. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (`ai_desc` carried by the stage-1 body-equality rule); on a hit the file is loaded and enrich rewrites it after each AI response |
+| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence in source order, each `{son, file (null → external), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists; unresolved entrances never reach it — validation aborted the run; headers `version`, `code_stamp`, `entrances` | rewritten on every gate miss (entrance-list edits and code edits both count as misses); reused on hits |
 
 Conventions: the cache stores complete, raw call sites and conditions;
 filtering, platform emphasis, and formatting happen at docgen time only.
@@ -320,17 +349,20 @@ them, nothing renders them, so they stay in memory.
 
 ## Change detection policy
 
-Composed from shared primitives, per run:
+Composed per run:
 
-1. `fathers.json` is recomputed every run (raw walk, no AI), so `entrances`
-   edits, `#ifdef` guard edits, and `if`/loop/switch edits always land — no
-   invalidation machinery;
-2. description reuse rides on stage 1's graft rule (see Stage 1): the
+1. the freshness gate (see Freshness gate) decides whether stages 1-2 run
+   at all: one project-wide content digest, unchanged ⇒ both caches are
+   the previous run's, loaded and handed on;
+2. on a miss, `fathers.json` is recomputed whole (raw walk, no AI), so
+   `entrances` edits, `#ifdef` guard edits, and `if`/loop/switch edits
+   always land — no per-record invalidation machinery;
+3. description reuse rides on stage 1's graft rule (see Stage 1): the
    previous functions cache is loaded and `ai_desc` is carried onto fresh
    records on body-text equality only — modified and added records arrive
    without one, and stage 3 describes exactly the son records that lack
-   `ai_desc`. No hash, no diff object crossing stages, no second
-   change-check anywhere.
+   `ai_desc`. No per-record hash, no diff object crossing stages, no
+   second change-check anywhere.
 
 ## Package layout
 

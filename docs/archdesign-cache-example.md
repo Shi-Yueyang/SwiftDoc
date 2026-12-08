@@ -49,6 +49,8 @@ text could only contradict it.
 {
   "version": "0.1.0",                   // every #if branch survived parsing, guard-labeled;
                                         // the archdesign filename pins that mode, so no field states it
+  "code_stamp": "3f9a2c…",              // pipeline.code_stamp: sha256 over VERSION + every
+                                        // .c/.h (path, bytes) — the freshness gate's key
   "functions": [
     {
       "name": "ATO_interface_input_proc",
@@ -105,12 +107,16 @@ condition; a son's own definition-gating is not his call-site condition. The
 son's `file` is resolved here, against the functions index, and the
 `_IGNORED_CALLS` baseline (`memcpy`, `memset`) is applied. There is no platform
 knob anywhere — the document is the full map, every build visible. This file
-rewrites every run: the raw walk is cheap and AI-free, so guard edits need no
-invalidation logic.
+rewrites on every freshness-gate miss (the raw walk is cheap and AI-free, so
+guard edits need no invalidation logic); when `code_stamp` and `entrances`
+still match the headers, the cached fathers ride straight into stage 3.
 
 ```jsonc
 {
   "version": "0.1.0",
+  "code_stamp": "3f9a2c…",              // same digest as the functions cache
+  "entrances": ["ATO_interface_input_proc", "…"],  // config order; the gate's
+                                                   // second skip condition
   "fathers": [
     {
       "name": "ATO_interface_input_proc",

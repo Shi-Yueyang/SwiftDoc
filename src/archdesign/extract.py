@@ -57,6 +57,13 @@ _RECORD_FIELDS = ("name", "file", "return_type", "inputs", "normalized_body")
 _INPUT_FIELDS = ("name", "type", "kind", "direction", "type_ref")
 
 
+def _cache_path(cache_dir: str, root_dir: str, kind: str) -> str:
+    """One archdesign cache file of *kind* (``functions`` / ``fathers``)."""
+    return os.path.join(
+        cache_dir,
+        f"{build_cache_name(root_dir, 'archdesign')}_{kind}.json")
+
+
 def _project_function(func: FuncDef) -> dict:
     """Reduce a parser record to archdesign's cache shape."""
     record: dict = {key: func.get(key) for key in _RECORD_FIELDS}
@@ -190,9 +197,13 @@ def _carry_descriptions(records: list[dict], previous: list[dict]) -> None:
 
 
 def run_extract(root_dir: str, cache_dir: str, entrances: list[str],
-                config_path: str) -> list[dict]:
+                config_path: str, code_stamp: str) -> list[dict]:
     """Extract all functions in record-guard mode, write the cache, and
     validate every entrance resolves — aborting the run otherwise.
+
+    *code_stamp* (``pipeline.code_stamp``) rides the cache header: the
+    freshness gate skips this stage wholesale when a later run's stamp
+    equals the recorded one.
 
     Returns the exact list persisted — the data flow rule says downstream
     stages in this run read the live records, never reload the file
@@ -212,10 +223,10 @@ def run_extract(root_dir: str, cache_dir: str, entrances: list[str],
     _attach_definition_guards(records)
     records = _dedupe_identical(records)
 
-    cache_path = os.path.join(
-        cache_dir, f"{build_cache_name(root_dir, 'archdesign')}_functions.json")
+    cache_path = _cache_path(cache_dir, root_dir, "functions")
     _carry_descriptions(records, _load_previous_records(cache_path))
-    write_json(cache_path, {"version": VERSION, "functions": records})
+    write_json(cache_path, {"version": VERSION, "code_stamp": code_stamp,
+                            "functions": records})
     logger.debug("archdesign: %s function records -> %s", len(records), cache_path)
     validate_entrances(entrances, records, config_path)
     return records
