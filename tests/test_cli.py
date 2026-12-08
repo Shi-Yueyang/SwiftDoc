@@ -212,3 +212,30 @@ class TestEndToEnd:
         md_files = glob.glob(str(docs / "*.md"))
         assert md_files, "no markdown docs generated"
         assert any("appendix" in os.path.basename(p) for p in md_files)
+
+
+class TestKeyboardInterrupt:
+    """Ctrl+C is a decision, not a defect: a one-line report, exit 130,
+    no traceback — from every entry point, the console exe included."""
+
+    def _ctrl_c(self, tmp_path, monkeypatch, capsys):
+        import cli
+        cfg = tmp_path / "swift-doc.toml"
+        cfg.write_text('type = "archdesign"\n', encoding="utf-8")
+
+        def boom(config_path):
+            raise KeyboardInterrupt
+        monkeypatch.setattr(cli, "dispatch", boom)
+        monkeypatch.setattr("sys.argv", ["swift-doc", str(cfg)])
+        with pytest.raises(SystemExit) as exc:
+            main()
+        assert exc.value.code == 130
+        return capsys.readouterr().err
+
+    def test_ctrl_c_exits_gracefully(self, tmp_path, monkeypatch, capsys):
+        assert "Interrupted." in self._ctrl_c(tmp_path, monkeypatch, capsys)
+
+    def test_ctrl_c_reports_no_traceback(self, tmp_path, monkeypatch, capsys):
+        err = self._ctrl_c(tmp_path, monkeypatch, capsys)
+        assert "Traceback" not in err
+        assert "KeyboardInterrupt" not in err

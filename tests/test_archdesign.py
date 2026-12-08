@@ -124,7 +124,7 @@ class TestConfig:
 
 class TestStage1Extract:
     """End-to-end stage 1 through the runner: cache written, then the
-    honest stages-2-4 stop."""
+    honest stage-4 stop."""
 
     def _run_stage1(self, tmp_path, c_source, entrances='["main"]'):
         (tmp_path / "main.c").write_text(c_source, encoding="utf-8")
@@ -132,7 +132,7 @@ class TestStage1Extract:
             tmp_path,
             'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
             f"entrances = {entrances}\n")
-        with pytest.raises(NotImplementedError, match="stages 3-4"):
+        with pytest.raises(NotImplementedError, match="stage 4"):
             archdesign.run(cfg, {})
         with open(_cache_file(str(tmp_path / "adcache")), encoding="utf-8") as f:
             return json.load(f)
@@ -148,8 +148,9 @@ class TestStage1Extract:
         assert set(by_name) == {"helper", "main"}
         record = by_name["main"]
         assert set(record) == {"name", "file", "return_type", "inputs",
-                               "normalized_body"}
+                               "normalized_body", "guards"}
         assert record["file"].endswith("main.c")
+        assert record["guards"] == []
         assert "helper" in record["normalized_body"]
         # no line numbers, no hashes, no calls, no called_by,
         # no conditional_macros
@@ -189,8 +190,9 @@ void proc(void)
         assert "dead_call" not in body
         assert "live_call" in body
 
-    def test_variant_duplicates_deduped_with_warning(self, tmp_path, caplog):
-        with caplog.at_level(logging.WARNING):
+    def test_variant_duplicates_keep_all_bodies_with_guards(self,
+                                                            tmp_path, caplog):
+        with caplog.at_level(logging.DEBUG):
             data = self._run_stage1(tmp_path, """
 #ifdef PLATFORM_A
 void boot(void) { a_call(); }
@@ -200,12 +202,47 @@ void boot(void) { b_call(); }
 #endif
 """, entrances='["boot"]')
         boots = [r for r in data["functions"] if r["name"] == "boot"]
-        # one (name, file) record survives, deterministically (scan order);
-        # which variant wins is not part of the contract
-        assert len(boots) == 1
-        assert "a_call" in boots[0]["normalized_body"] or \
-            "b_call" in boots[0]["normalized_body"]
-        assert "duplicate definition of boot" in caplog.text
+        assert len(boots) == 2
+        assert {tuple(r["guards"]) for r in boots} \
+            == {("PLATFORM_A",), ("PLATFORM_B",)}
+        bodies = {r["normalized_body"] for r in boots}
+        assert any("a_call" in b for b in bodies)
+        assert any("b_call" in b for b in bodies)
+        # duplicates still log — at debug level
+        dupes = [r for r in caplog.records
+                 if "duplicate definition" in r.getMessage()]
+        assert dupes and all(r.levelno == logging.DEBUG for r in dupes)
+
+    def test_same_guards_collapse_logs_debug(self, caplog):
+        from archdesign.extract import _dedupe_identical
+
+        rec = {"name": "boot", "file": "b.c", "guards": ["X"]}
+        with caplog.at_level(logging.DEBUG, logger="archdesign.extract"):
+            kept = _dedupe_identical([dict(rec), dict(rec)])
+        assert len(kept) == 1
+        dupes = [r for r in caplog.records
+                 if "duplicate definition" in r.getMessage()]
+        assert dupes and all(r.levelno == logging.DEBUG for r in dupes)
+
+    def test_definition_guards_tagged_on_records(self, tmp_path):
+        data = self._run_stage1(tmp_path, """
+#ifdef PLATFORM_CVC_300C
+void only_cvc(void) { cvc_call(); }
+#else
+void only_cvc(void) { other_call(); }
+#endif
+void always(void) { plain_call(); }
+""", entrances='["only_cvc"]')
+        by_name = {r["name"]: r for r in data["functions"]}
+        assert by_name["always"]["guards"] == []
+        cvcs = [r for r in data["functions"] if r["name"] == "only_cvc"]
+        assert len(cvcs) == 2
+        # the #else variant carries the negated arm
+        assert {tuple(r["guards"]) for r in cvcs} \
+            == {("PLATFORM_CVC_300C",), ("!PLATFORM_CVC_300C",)}
+        bodies = {r["normalized_body"] for r in cvcs}
+        assert any("cvc_call" in b for b in bodies)
+        assert any("other_call" in b for b in bodies)
 
     def test_missing_root_dir_fails(self, tmp_path, capsys):
         cfg = write_config(tmp_path, 'type = "archdesign"\nroot_dir = "nope"\n'
@@ -232,6 +269,154 @@ void boot(void) { b_call(); }
         with pytest.raises(NotImplementedError):
             archdesign.run(cfg, {})
         assert _cache_file(str(default))
+
+
+class TestGuardsBodyKeyInvariant:
+    """The pairing contract of stage 1: keep_all preprocessing only deletes
+    conditional-directive lines (and #if 0 regions), so guards.body_key of a
+    raw definition equals the parser record's normalized_body — and an
+    unpairable body is a loud warning, not a silent one."""
+
+    def test_body_key_matches_parser_record(self):
+        from archdesign.guards import _function_defs, body_key, definition_guards
+        from shared.parser.functions import _extract_one_function, parser, preprocess_c_code
+
+        src = """
+#ifdef PLATFORM_A
+void f(void)
+{
+#define T 1
+#ifdef PLATFORM_B
+    g();
+#endif
+    h(T);
+}
+#else
+void f(void) { e(); }
+#endif
+"""
+        raw = parser.parse(bytes(src, "utf8")).root_node
+        defs = _function_defs(raw, "f")
+        assert len(defs) == 2
+        assert [definition_guards(d) for d in defs] == \
+            [["PLATFORM_A"], ["!PLATFORM_A"]]
+
+        pre = parser.parse(bytes(preprocess_c_code(src, mode="keep_all"),
+                                 "utf8")).root_node
+        parsed_defs = _function_defs(pre, "f")
+        assert len(parsed_defs) == 2
+        for node in parsed_defs:
+            rec = _extract_one_function(
+                node, "f.c", {}, {"external": {}, "static": {}})[0]
+            assert rec["normalized_body"] in \
+                {body_key(d) for d in defs}, "record body pairs with a raw def"
+
+    def test_if_zero_bodies_stay_pairable(self):
+        from archdesign.guards import _function_defs, body_key
+        from shared.parser.functions import _extract_one_function, parser, preprocess_c_code
+
+        src = """
+void f(void)
+{
+#if 0
+    dead();
+#else
+    live();
+#endif
+}
+"""
+        raw = parser.parse(bytes(src, "utf8")).root_node
+        pre_src = preprocess_c_code(src, mode="keep_all")
+        pre = parser.parse(bytes(pre_src, "utf8")).root_node
+        rec = _extract_one_function(
+            _function_defs(pre, "f")[0], "f.c", {},
+            {"external": {}, "static": {}})[0]
+        assert rec["normalized_body"] == body_key(_function_defs(raw, "f")[0])
+        assert "dead" not in rec["normalized_body"]
+        assert "dead" not in body_key(_function_defs(raw, "f")[0])
+
+    def test_dangling_if_over_else_stays_pairable(self):
+        # tree-sitter grips the ``#else`` line into a dangling statement's
+        # ERROR region (no ``preproc_else`` node) — the raw body then holds
+        # the directive as a live token, and only a line-level preprocess
+        # pass deletes what ``keep_all`` deleted in the parsed text.
+        from archdesign.guards import _function_defs, body_key
+        from shared.parser.functions import _extract_one_function, parser, preprocess_c_code
+
+        src = """
+void f(void)
+{
+    if (g1());
+#ifdef DEBUG_X
+    if (1)
+#else
+    if (h() == 2)
+#endif
+    {
+        inner();
+    }
+}
+"""
+        raw = parser.parse(bytes(src, "utf8")).root_node
+        pre = parser.parse(bytes(preprocess_c_code(src, mode="keep_all"),
+                                 "utf8")).root_node
+        rec = _extract_one_function(
+            _function_defs(pre, "f")[0], "f.c", {},
+            {"external": {}, "static": {}})[0]
+        key = body_key(_function_defs(raw, "f")[0])
+        assert rec["normalized_body"] == key
+        assert "#else" not in key
+
+    def test_def_swallowing_next_function_stays_pairable(self):
+        # a statement-level ``#ifndef`` region can make the raw parse close
+        # the definition late — swallowing the following function's head —
+        # while the preprocessed text parses normally. Pairing the bodies is
+        # still exact because both sides run through the same line pass.
+        from archdesign.guards import _function_defs, body_key
+        from shared.parser.functions import _extract_one_function, parser, preprocess_c_code
+
+        src = """
+void f(int *out)
+{
+\tif (a())
+\t{
+\t\tb();
+\t}
+#ifndef PLATFORM_EVC
+\t\tif (c() == 0)
+\t\t{
+\t\t\t*out = d();
+\t\t}
+#endif
+#ifndef WIN32
+\t#ifdef PLATFORM_CVC
+\t\tAPI_Printf("[F]ERROR:%d  %d", e, e2, 0, 0, 0, 0);
+\t#endif
+#endif
+\t\t*out = CONF_error_code;
+}
+
+static void g(int *dp)
+{
+\tint index = 0;
+\twhile (index < 9)
+\t{
+\t\tif (h(dp))
+\t\t{
+\t\t\tint temp = index + 4;
+\t\t\tindex = temp;
+\t\t}
+\t}
+}
+"""
+        raw = parser.parse(bytes(src, "utf8")).root_node
+        pre = parser.parse(bytes(preprocess_c_code(src, mode="keep_all"),
+                                 "utf8")).root_node
+        rec = _extract_one_function(
+            _function_defs(pre, "f")[0], "f.c", {},
+            {"external": {}, "static": {}})[0]
+        key = body_key(_function_defs(raw, "f")[0])
+        assert rec["normalized_body"] == key
 
 
 class TestValidateEntrances:
@@ -276,24 +461,30 @@ class TestValidateEntrances:
         assert not any("_fathers.json" in n for n in names)
 
 
+def _stage2(tmp_path, files: dict[str, str],
+            entrances: str = '["main"]') -> dict:
+    """Run the archdesign pipeline over *files*, return the fathers cache."""
+    for name, text in files.items():
+        path = tmp_path / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8")
+    cfg = write_config(
+        tmp_path,
+        'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
+        f"entrances = {entrances}\n")
+    with pytest.raises(NotImplementedError, match="stage 4"):
+        archdesign.run(cfg, {})
+    with open(_cache_file(str(tmp_path / "adcache"), "fathers"),
+              encoding="utf-8") as f:
+        return json.load(f)
+
+
 class TestStage2Callsites:
-    """Guard analysis end to end through the runner: fathers.json rows."""
+    """Call-site analysis end to end through the runner: fathers.json rows."""
 
     def _stage2(self, tmp_path, files: dict[str, str],
                 entrances: str = '["main"]') -> dict:
-        for name, text in files.items():
-            path = tmp_path / name
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.write_text(text, encoding="utf-8")
-        cfg = write_config(
-            tmp_path,
-            'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
-            f"entrances = {entrances}\n")
-        with pytest.raises(NotImplementedError, match="stages 3-4"):
-            archdesign.run(cfg, {})
-        with open(_cache_file(str(tmp_path / "adcache"), "fathers"),
-                  encoding="utf-8") as f:
-            return json.load(f)
+        return _stage2(tmp_path, files, entrances)
 
     def test_condition_kinds(self, tmp_path):
         data = self._stage2(tmp_path, {
@@ -317,10 +508,11 @@ void main(void)
         rows = data["fathers"][0]["call_sites"]
         assert [r["son"] for r in rows] == ["plain_call", "evc_call",
                                             "logged_call", "quiet_call"]
-        assert rows[0]["condition"] == {"always": True}
-        assert rows[1]["condition"] == {"guards": ["PLATFORM_EVC"]}
-        assert rows[2]["condition"] == {"guards": ["!NO_LOG"]}
-        assert rows[3]["condition"] == {"guards": ["NO_LOG"]}  # ifndef #else
+        assert rows[0]["condition"] == {"guards": [], "arms": []}
+        assert rows[1]["condition"] == {"guards": ["PLATFORM_EVC"],
+                                        "arms": []}
+        assert rows[2]["condition"] == {"guards": ["!NO_LOG"], "arms": []}
+        assert rows[3]["condition"] == {"guards": ["NO_LOG"], "arms": []}
 
     def test_elif_chain_records_negated_earlier_arms(self, tmp_path):
         data = self._stage2(tmp_path, {
@@ -413,8 +605,8 @@ void main(void) { b_side(); }
         })
         rows = data["fathers"][0]["call_sites"]
         assert [r["son"] for r in rows] == ["a_side", "b_side"]
-        assert rows[0]["condition"] == {"guards": ["PLAT_A"]}
-        assert rows[1]["condition"] == {"guards": ["PLAT_B"]}
+        assert rows[0]["condition"] == {"guards": ["PLAT_A"], "arms": []}
+        assert rows[1]["condition"] == {"guards": ["PLAT_B"], "arms": []}
 
     def test_baseline_and_external_sons(self, tmp_path):
         data = self._stage2(tmp_path, {
@@ -446,6 +638,477 @@ void main(void) { b_side(); }
         for father in data["fathers"]:
             assert set(father) == {"name", "file", "call_sites"}
             assert os.path.isabs(father["file"])
+
+
+class TestStage2xArms:
+    """Stage 2.x: runtime arms — if / loop / switch containment."""
+
+    def test_if_then_else_chain(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    if (mode == RUN)
+        run_proc();
+    else if (mode == INIT)
+        init_proc();
+    else
+        idle_proc();
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert [r["son"] for r in rows] == ["run_proc", "init_proc",
+                                            "idle_proc"]
+        assert rows[0]["condition"]["arms"] == [
+            {"kind": "if", "text": "mode == RUN"}]
+        assert rows[1]["condition"]["arms"] == [
+            {"kind": "if", "text": "!(mode == RUN)"},
+            {"kind": "if", "text": "mode == INIT"}]
+        assert rows[2]["condition"]["arms"] == [
+            {"kind": "if", "text": "!(mode == RUN)"},
+            {"kind": "if", "text": "!(mode == INIT)"}]
+
+    def test_call_in_if_test_never_gates_itself(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    if (check_crc())
+        parse();
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert [r["son"] for r in rows] == ["check_crc", "parse"]
+        assert rows[0]["condition"]["arms"] == []
+        assert rows[1]["condition"]["arms"] == [
+            {"kind": "if", "text": "check_crc()"}]
+
+    def test_short_circuit_and_ternary_never_contribute(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    if (link_up() && crc_ok())
+        handle();
+    pick() ? yes_run() : no_run();
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert [r["son"] for r in rows] == ["link_up", "crc_ok", "handle",
+                                            "pick", "yes_run", "no_run"]
+        for row in rows[:2] + rows[3:]:
+            assert row["condition"]["arms"] == []
+        assert rows[2]["condition"]["arms"] == [
+            {"kind": "if", "text": "link_up() && crc_ok()"}]
+
+    def test_loop_headers_verbatim(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    int i, n;
+    while (poll())
+        dispatch();
+    for (i = 0; i < n; i++)
+        handle();
+    do
+        kick();
+    while (again());
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert [r["son"] for r in rows] == ["poll", "dispatch", "handle",
+                                            "kick", "again"]
+        while_entry = {"kind": "loop", "text": "while (poll())"}
+        assert rows[0]["condition"]["arms"] == [while_entry]
+        assert rows[1]["condition"]["arms"] == [while_entry]
+        assert rows[2]["condition"]["arms"] == [
+            {"kind": "loop", "text": "for (i = 0; i < n; i++)"}]
+        do_entry = {"kind": "loop", "text": "while (again())"}
+        assert rows[3]["condition"]["arms"] == [do_entry]
+        assert rows[4]["condition"]["arms"] == [do_entry]
+
+    def test_nested_loops_outermost_first(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        while (more())
+            step();
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        arms = rows[1]["condition"]["arms"]  # step
+        assert arms == [
+            {"kind": "loop", "text": "for (i = 0; i < 3; i++)"},
+            {"kind": "loop", "text": "while (more())"}]
+
+    def test_switch_labels_stack_and_default_negates_all(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    switch (msg_type)
+    {
+    case MSG_ACK:
+        ack_proc();
+        break;
+    case MSG_NACK:
+    case MSG_ERR:
+        nack_proc();
+        break;
+    default:
+        unknown_proc();
+    }
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert rows[0]["condition"]["arms"] == [
+            {"kind": "case", "switch": "msg_type", "arm": ["MSG_ACK"]}]
+        assert rows[1]["condition"]["arms"] == [
+            {"kind": "case", "switch": "msg_type",
+             "arm": ["MSG_NACK", "MSG_ERR"]}]
+        assert rows[2]["condition"]["arms"] == [
+            {"kind": "case", "switch": "msg_type",
+             "arm": ["!MSG_ACK", "!MSG_NACK", "!MSG_ERR"]}]
+
+    def test_default_negates_guarded_labels_lexically(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    switch (s)
+    {
+    case A:
+        fa();
+        break;
+#ifdef PLAT_X
+    case B:
+        fb();
+        break;
+#endif
+    default:
+        fd();
+    }
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert rows[1]["condition"] == {
+            "guards": ["PLAT_X"],
+            "arms": [{"kind": "case", "switch": "s", "arm": ["B"]}]}
+        assert rows[2]["condition"] == {
+            "guards": [],
+            "arms": [{"kind": "case", "switch": "s",
+                      "arm": ["!A", "!B"]}]}
+
+    def test_constructs_nest_outermost_first(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    int i;
+    for (i = 0; i < 3; i++)
+        switch (cmd[i])
+        {
+        case GO:
+            if (ok())
+                run();
+            break;
+        }
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert rows[-1]["son"] == "run"
+        assert rows[-1]["condition"]["arms"] == [
+            {"kind": "loop", "text": "for (i = 0; i < 3; i++)"},
+            {"kind": "case", "switch": "cmd[i]", "arm": ["GO"]},
+            {"kind": "if", "text": "ok()"}]
+
+    def test_guards_and_arms_together(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+#ifdef PLATFORM_EVC
+    if (ready())
+        go();
+#endif
+}
+"""})
+        rows = data["fathers"][0]["call_sites"]
+        assert rows[0]["son"] == "ready"
+        assert rows[0]["condition"] == {"guards": ["PLATFORM_EVC"],
+                                        "arms": []}
+        assert rows[1]["son"] == "go"
+        assert rows[1]["condition"] == {
+            "guards": ["PLATFORM_EVC"],
+            "arms": [{"kind": "if", "text": "ready()"}]}
+
+    def test_condition_carries_both_keys_everywhere(self, tmp_path):
+        data = _stage2(tmp_path, {"main.c": """
+void main(void)
+{
+    plain();
+}
+"""})
+        row = data["fathers"][0]["call_sites"][0]
+        assert row["condition"] == {"guards": [], "arms": []}
+
+
+class TestStage1DescriptionCarry:
+    """Stage 1's graft: ``ai_desc`` rides a rewrite only on body-text
+    equality — identity ``(name, file, guards)`` first, then equal body
+    within one ``(name, file)``; absence is staleness."""
+
+    @staticmethod
+    def _rec(name="f", file="a.c", guards=None, body="body", desc=None):
+        rec = {"name": name, "file": file, "return_type": "void",
+               "inputs": [], "normalized_body": body,
+               "guards": guards if guards is not None else []}
+        if desc is not None:
+            rec["ai_desc"] = desc
+        return rec
+
+    def _carry(self, previous):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec()]
+        _carry_descriptions(fresh, previous)
+        return fresh[0]
+
+    def test_identity_carries(self):
+        got = self._carry([self._rec(desc="读取报文")])
+        assert got["ai_desc"] == "读取报文"
+
+    def test_changed_body_drops(self):
+        got = self._carry([self._rec(body="old", desc="旧描述")])
+        assert "ai_desc" not in got
+
+    def test_guard_drift_carries_on_equal_body(self):
+        got = self._carry(
+            [self._rec(guards=["PLATFORM_A"], desc="打包输出")])
+        assert got["ai_desc"] == "打包输出"
+
+    def test_equal_body_in_another_file_never_carries(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(file="b.c")]
+        _carry_descriptions(fresh, [self._rec(file="a.c", desc="跨文件")])
+        assert "ai_desc" not in fresh[0]
+
+    def test_first_scan_order_old_wins_tie(self):
+        got = self._carry([
+            self._rec(guards=["A"], desc="第一"),
+            self._rec(guards=["B"], desc="第二")])
+        assert got["ai_desc"] == "第一"
+
+    def test_empty_body_never_matches(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(body="")]
+        _carry_descriptions(fresh, [self._rec(body="", desc="空体")])
+        assert "ai_desc" not in fresh[0]
+
+    def test_blank_description_is_not_a_description(self):
+        got = self._carry([self._rec(desc="   ")])
+        assert "ai_desc" not in got
+
+    def test_rewrite_end_to_end(self, tmp_path):
+        from archdesign.extract import run_extract
+        src = tmp_path / "a.c"
+        src.write_text("void f(void) { old_call(); }\n"
+                       "void main(void) { f(); }\n", encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        path = _cache_file(cache)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        next(r for r in data["functions"]
+             if r["name"] == "f")["ai_desc"] = "调用旧接口"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        assert next(r for r in records
+                    if r["name"] == "f")["ai_desc"] == "调用旧接口"
+        # a body edit drops it: absence is the retry queue
+        src.write_text("void f(void) { new_call(); }\n"
+                       "void main(void) { f(); }\n", encoding="utf-8")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        assert "ai_desc" not in next(r for r in records if r["name"] == "f")
+
+    def test_corrupt_previous_cache_fails(self, tmp_path, capsys):
+        from archdesign.extract import run_extract
+        (tmp_path / "a.c").write_text("void main(void) {}\n", encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        with open(_cache_file(cache), "w", encoding="utf-8") as fh:
+            fh.write("{ not json")
+        with pytest.raises(SystemExit) as exc:
+            run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        assert exc.value.code == 1
+        assert "corrupt archdesign functions cache" in capsys.readouterr().err
+
+
+class TestStage3Enrich:
+    """Stage 3: son-set scope, raw-tree body, absence-is-retry, one writer."""
+
+    SRC = (
+        "void son_a(void) { read_tiu( msg ); }\n"
+        "#ifdef PLAT_A\n"
+        "void son_b(void) { a_pack( out ); }\n"
+        "#endif\n"
+        "#ifdef PLAT_B\n"
+        "void son_b(void) { b_pack( out ); }\n"
+        "#endif\n"
+        "int untouched(void) { no_caller(); }\n"
+        "void main(void) { son_a(); son_b(); unknown_ext(); }\n"
+    )
+
+    def _prepare(self, tmp_path):
+        from archdesign.callsites import run_callsites
+        from archdesign.extract import run_extract
+        (tmp_path / "main.c").write_text(self.SRC, encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache)
+        return records, fathers, cache
+
+    def _enrich(self, tmp_path, monkeypatch, response="描述", ai="on"):
+        from archdesign.enrich import run_enrich
+        calls = []
+
+        def fake(prompt):
+            calls.append(prompt)
+            return response(prompt) if callable(response) else response
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config", fake)
+        records, fathers, cache = self._prepare(tmp_path)
+        out = run_enrich(records, fathers, str(tmp_path), cache, ai)
+        return out, calls, cache
+
+    def test_ai_off_skips_the_stage_entirely(self, tmp_path, monkeypatch):
+        out, calls, cache = self._enrich(tmp_path, monkeypatch, ai="off")
+        assert calls == []
+        assert all("ai_desc" not in r for r in out)
+        with open(_cache_file(cache), encoding="utf-8") as fh:
+            assert json.load(fh)["functions"] == out
+
+    def test_scope_is_the_undescribed_son_set(self, tmp_path, monkeypatch):
+        out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        # son_a once, each son_b variant once; the entrance, the uncalled
+        # function, and the external son are never paid for
+        assert len(calls) == 3
+        assert not any("no_caller" in p for p in calls)
+        assert not any("unknown_ext(" in p for p in calls)
+        assert not any("函数名：main" in p for p in calls)
+        by_name = {(r["name"], tuple(r["guards"])): r for r in out}
+        assert by_name[("son_a", ())]["ai_desc"] == "描述"
+        assert by_name[("son_b", ("PLAT_A",))]["ai_desc"] == "描述"
+        assert by_name[("son_b", ("PLAT_B",))]["ai_desc"] == "描述"
+        assert "ai_desc" not in by_name[("untouched", ())]
+        assert "ai_desc" not in by_name[("main", ())]
+
+    def test_existing_descriptions_are_never_re_described(
+            self, tmp_path, monkeypatch):
+        from archdesign.enrich import run_enrich
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: "新")
+        records, fathers, cache = self._prepare(tmp_path)
+        next(r for r in records
+             if r["name"] == "son_a")["ai_desc"] = "已有"
+        out = run_enrich(records, fathers, str(tmp_path), cache, "on")
+        by_name = {(r["name"], tuple(r["guards"])): r for r in out}
+        assert by_name[("son_a", ())]["ai_desc"] == "已有"
+        assert by_name[("son_b", ("PLAT_A",))]["ai_desc"] == "新"
+
+    def test_failure_leaves_the_field_absent(self, tmp_path, monkeypatch):
+        from shared.ai import AI_FAILED
+        out, calls, _cache = self._enrich(
+            tmp_path, monkeypatch, response=AI_FAILED)
+        assert len(calls) == 3
+        assert all("ai_desc" not in r for r in out)
+
+    def test_empty_response_leaves_the_field_absent(
+            self, tmp_path, monkeypatch):
+        out, _calls, _cache = self._enrich(tmp_path, monkeypatch,
+                                           response="   ")
+        assert all("ai_desc" not in r for r in out)
+
+    def test_response_whitespace_collapses(self, tmp_path, monkeypatch):
+        out, _calls, _cache = self._enrich(
+            tmp_path, monkeypatch, response=" 打包\n 报文 ")
+        assert next(r for r in out if r["name"] == "son_a")["ai_desc"] \
+            == "打包 报文"
+
+    def test_prompt_asks_in_chinese_under_20_chars(
+            self, tmp_path, monkeypatch):
+        _out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        assert all("不超过20个字" in p for p in calls)
+        assert any("函数名：son_a" in p for p in calls)
+
+    def test_prompt_body_is_the_readable_raw_body(
+            self, tmp_path, monkeypatch):
+        _out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        joined = "\n".join(calls)
+        # normalized_body is "read_tiu(msg);" — raw spacing proves the
+        # body came from the raw tree, not the cache text
+        assert "read_tiu( msg )" in joined
+        assert "a_pack( out )" in joined
+        assert "b_pack( out )" in joined
+
+    def test_prompt_body_is_truncated(self, tmp_path, monkeypatch):
+        from archdesign.callsites import run_callsites
+        from archdesign.enrich import run_enrich
+        from archdesign.extract import run_extract
+        padding = "".join(f"    pad{ i }();\n" for i in range(400))
+        (tmp_path / "main.c").write_text(
+            f"void fat(void) {{\n{padding}    tail_marker();\n}}\n"
+            "void main(void) { fat(); }\n", encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml")
+        fathers = run_callsites(str(tmp_path), ["main"], records, cache)
+        calls = []
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: calls.append(p) or "描述")
+        run_enrich(records, fathers, str(tmp_path), cache, "on")
+        assert "pad0();" in calls[0]
+        assert "tail_marker" not in calls[0]
+
+    def test_responses_persist_as_they_land(self, tmp_path, monkeypatch):
+        from archdesign.enrich import run_enrich
+        calls = []
+
+        def flaky(prompt):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise RuntimeError("connection dropped")
+            return "答"
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config", flaky)
+        records, fathers, cache = self._prepare(tmp_path)
+        with pytest.raises(RuntimeError):
+            run_enrich(records, fathers, str(tmp_path), cache, "on")
+        # the first response reached disk before the run died; the next
+        # run grafts it and pays only for the rest
+        with open(_cache_file(cache), encoding="utf-8") as fh:
+            saved = json.load(fh)["functions"]
+        assert sum(1 for r in saved if r.get("ai_desc") == "答") == 1
+
+    def test_keyboard_interrupt_keeps_saved_work_and_reports(
+            self, tmp_path, monkeypatch, caplog):
+        from archdesign.enrich import run_enrich
+        calls = []
+
+        def interrupted(prompt):
+            calls.append(prompt)
+            if len(calls) == 2:
+                raise KeyboardInterrupt
+            return "答"
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            interrupted)
+        records, fathers, cache = self._prepare(tmp_path)
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            with pytest.raises(KeyboardInterrupt):
+                run_enrich(records, fathers, str(tmp_path), cache, "on")
+        with open(_cache_file(cache), encoding="utf-8") as fh:
+            saved = json.load(fh)["functions"]
+        assert sum(1 for r in saved if r.get("ai_desc") == "答") == 1
+        reports = [r.getMessage() for r in caplog.records
+                   if "interrupted" in r.getMessage()]
+        assert reports and "saved" in reports[0]
+
+    def test_written_equals_returned(self, tmp_path, monkeypatch):
+        out, _calls, cache = self._enrich(tmp_path, monkeypatch)
+        with open(_cache_file(cache), encoding="utf-8") as fh:
+            assert json.load(fh)["functions"] == out
 
 
 class TestInMemoryHandoff:

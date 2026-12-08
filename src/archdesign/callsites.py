@@ -1,138 +1,227 @@
-"""archdesign stage 2: call-site guard analysis → ``fathers.json``.
+"""archdesign stage 2 + 2.x: call-site analysis → ``fathers.json``.
 
 For each entrance, the analysis re-parses its file **raw** — the stage-1
 preprocessed text has had every directive stripped, and guards only exist in
 the source — and walks all ``call_expression`` nodes inside **every**
 definition bearing the entrance's name, so variant-duplicate bodies are all
-analyzed and their rows follow raw byte order. The enter condition comes from
-the enclosing preprocessor chains, outermost nesting first:
+analyzed and their rows follow raw byte order. Each row's ``condition``
+holds two outermost-first lists, both keys on every row:
 
-- ``#ifdef A`` → ``"A"``, and ``"!A"`` for its ``#else`` (inverted for
-  ``#ifndef``);
-- ``#if`` / ``#elif`` / ``#else`` → the arm's own condition text; non-first
-  arms also record the negation of every earlier arm of the chain — textual
-  wrapping (``X`` → ``!X``), never evaluation — so a row's guards are exactly
-  the condition that must hold for that call;
-- calls of the extraction baseline (``_IGNORED_CALLS``) produce no rows.
+- ``guards`` — the enclosing preprocessor chains: ``#ifdef A`` → ``"A"``
+  (``"!A"`` on the ``#else``, inverted for ``#ifndef``); ``#if`` / ``#elif``
+  / ``#else`` → the arm's own condition text, non-first arms also recording
+  the negation of every earlier arm of the chain — textual wrapping
+  (``X`` → ``!X``), never evaluation;
+- ``arms`` — the enclosing runtime constructs, one ``{kind, text}`` entry
+  each: ``if`` → its test text in then-arm rows, ``!(text)`` in else-arm
+  rows, nothing for a call in the test itself; ``while`` / ``for`` / ``do``
+  → the statement's header verbatim, on every call in the statement (body,
+  test, or ``for`` clause alike; a ``do``'s header is its trailing
+  ``while (...)``); ``case`` → the switch's selector plus the labels
+  attached to the reached body (a label-only ``case`` directly above stacks
+  in), ``default`` → the negation of every label in the switch body, a
+  lexical sweep. Negation applies only to bare expressions; loop headers
+  and selectors are never negated.
+
+Calls of the extraction baseline (``_IGNORED_CALLS``) produce no rows.
 
 One row per textual call occurrence, source order (collapsing repeats is
 docgen's job). Each son name is joined against the stage-1 functions cache
 into ``(son, file)`` — ``file: null`` marks an external son. Entrance
 resolution already hard-failed in ``validate_entrances``: every name here
 exists in exactly one file, so the loop has no error branches. The file
-rewrites every run: the walk is tree-sitter only, no AI cost, so guard
-edits need no invalidation machinery.
+rewrites every run: the walk is tree-sitter only, no AI cost, so guard and
+arm edits need no invalidation machinery.
 """
 
 import logging
 import os
 
 from _version import VERSION
+from archdesign.guards import (
+    _CHAIN_TYPES,
+    _ancestor_path,
+    _chain_guards,
+    _function_defs,
+    _negate,
+    _text,
+    load_raw_tree,
+)
 from shared.cache import write_json
-from shared.parser.functions import _IGNORED_CALLS, parser
-from shared.utils import build_cache_name, decode_file, fail, find_identifier
+from shared.parser.functions import _IGNORED_CALLS
+from shared.utils import build_cache_name, fail, iter_progress
 
 logger = logging.getLogger(__name__)
 
-_CHAIN_TYPES = ("preproc_if", "preproc_ifdef")
+_LOOP_TYPES = ("while_statement", "for_statement", "do_statement")
 
 
-def _text(node) -> str:
-    return node.text.decode(errors="replace").strip()
+# ── stage 2.x: runtime arms ─────────────────────────────────────────
 
 
-def _negate(cond: str) -> str:
-    """Wrap a condition in negation as text only."""
-    cond = cond.strip()
-    if cond.startswith("!"):
-        rest = cond[1:].strip()
-        if rest.startswith("(") and rest.endswith(")"):
-            rest = rest[1:-1].strip()
-        return rest
-    if cond.isidentifier():
-        return f"!{cond}"
-    return f"!({cond})"
+def _contains(ancestor, node) -> bool:
+    """True if *node* sits within *ancestor*'s byte range."""
+    return (ancestor.start_byte <= node.start_byte
+            and node.end_byte <= ancestor.end_byte)
 
 
-def _chain_base_text(chain) -> str:
-    """Condition text of a chain's first arm (#if expression, #ifdef/#ifndef name)."""
-    if chain.type == "preproc_ifdef":
-        keyword = _text(chain.children[0])
-        name_node = chain.child_by_field_name("name")
-        name = _text(name_node) if name_node is not None else "?"
-        return name if keyword == "#ifdef" else _negate(name)
-    condition = chain.child_by_field_name("condition")
-    return _text(condition) if condition is not None else "?"
+def _slice_text(node, start: int, end: int) -> str:
+    """Verbatim source of *node*'s byte range [start, end), stripped."""
+    off = node.start_byte
+    return node.text[start - off:end - off].decode(errors="replace").strip()
 
 
-def _chain_guards(path: list, i: int) -> list[str]:
-    """Guards contributed by the chain at ``path[i]`` for the branch holding
-    the call.
+def _expr_text(node) -> str:
+    """Expression text, unwrapping the construct's parentheses."""
+    n = node
+    while n is not None and n.type == "parenthesized_expression":
+        named = [c for c in n.children if c.is_named]
+        n = named[0] if named else None
+    return _text(n) if n is not None else ""
 
-    ``path`` runs call → root, so ``path[i - 1]`` is the chain's child on the
-    ancestor path. Earlier arms of the chain are negated once the path passes
-    them (mutual exclusion is the preprocessor's own structure).
-    """
-    chain = path[i]
-    child = path[i - 1]
-    base = _chain_base_text(chain)
 
-    if child.type == "preproc_elif":
-        guards = [_negate(base)]
-        j = i - 1
-        while True:
-            arm = path[j]
-            condition = arm.child_by_field_name("condition")
-            own = _text(condition) if condition is not None else "?"
-            nxt = path[j - 1]
-            if nxt.type == "preproc_elif":
-                guards.append(_negate(own))
-                j -= 1
+def _if_entry(node, child) -> dict | None:
+    """The ``if_statement``'s arms entry for a path passing *child*."""
+    condition = node.child_by_field_name("condition")
+    if condition is None:
+        return None
+    text = _expr_text(condition)
+    consequence = node.child_by_field_name("consequence")
+    if consequence is not None and _contains(consequence, child):
+        return {"kind": "if", "text": text}
+    alternative = node.child_by_field_name("alternative")
+    if alternative is not None and _contains(alternative, child):
+        return {"kind": "if", "text": _negate(text)}
+    return None  # a call in the test never gates itself
+
+
+def _loop_header(node) -> str:
+    """The loop's header verbatim: ``while (…)``, ``for (…)``, or a
+    ``do``'s trailing ``while (…)``."""
+    if node.type == "do_statement":
+        condition = node.child_by_field_name("condition")
+        end = condition.end_byte if condition is not None else node.end_byte
+        start = end
+        for child in node.children:
+            if child.type == "while" and child.start_byte < end:
+                start = child.start_byte
+                break
+        return _slice_text(node, start, end)
+    body = node.child_by_field_name("body")
+    if body is None:
+        return _text(node)
+    return _slice_text(node, node.start_byte, body.start_byte)
+
+
+def _enclosing_switch(node):
+    n = node.parent
+    while n is not None and n.type != "switch_statement":
+        n = n.parent
+    return n
+
+
+def _case_label(node) -> tuple[str | None, list[str], bool]:
+    """``(kind, labels, has_code)`` for a case_statement: kind is
+    ``case``/``default``/None (a goto label), labels are the verbatim case
+    expressions, has_code is any statement after the colon."""
+    kind: str | None = None
+    labels: list[str] = []
+    seen_colon = False
+    code = False
+    for child in node.children:
+        if not seen_colon:
+            if child.type in ("case", "default"):
+                kind = child.type
+            elif child.type == ":":
+                seen_colon = True
+            elif child.is_named and child.type != "comment" \
+                    and kind == "case":
+                labels.append(_text(child))
+        elif child.is_named and child.type != "comment":
+            code = True
+    return kind, labels, code
+
+
+def _switch_case_nodes(switch) -> list:
+    """case_statement nodes in the switch body in source order, crossing
+    preproc regions, stopping at nested switches."""
+    found: list = []
+
+    def rec(node):
+        for child in node.children:
+            if child.type == "switch_statement":
                 continue
-            if nxt.type == "preproc_else":
-                guards.append(_negate(own))
-            else:
-                guards.append(own)
-            return guards
+            if child.type == "case_statement":
+                found.append(child)
+            rec(child)
 
-    if child.type == "preproc_else":
-        return [_negate(base)]
-    return [base]
+    body = switch.child_by_field_name("body")
+    if body is not None:
+        rec(body)
+    found.sort(key=lambda n: n.start_byte)
+    return found
 
 
-def _ancestor_path(node) -> list:
-    path = [node]
-    while path[-1].parent is not None:
-        path.append(path[-1].parent)
-    return path
+def _case_entry(node) -> dict | None:
+    """The case_statement's arms entry: selector plus label(s)."""
+    kind, labels, _code = _case_label(node)
+    if kind is None:
+        return None
+    switch = _enclosing_switch(node)
+    if switch is None:
+        return None
+    condition = switch.child_by_field_name("condition")
+    selector = _expr_text(condition) if condition is not None else "?"
+    if kind == "default":
+        arm: list[str] = []
+        for other in _switch_case_nodes(switch):
+            other_kind, other_labels, _c = _case_label(other)
+            if other_kind == "case":
+                arm.extend(_negate(label) for label in other_labels)
+    else:
+        arm = list(labels)
+        # stacked labels: label-only case nodes directly above merge in
+        parent = node.parent
+        if parent is not None:
+            siblings = parent.children
+            j = next((i for i, c in enumerate(siblings)
+                      if c.start_byte == node.start_byte), 0) - 1
+            while j >= 0:
+                other = siblings[j]
+                if other.type == "comment":
+                    j -= 1
+                    continue
+                if other.type != "case_statement":
+                    break
+                other_kind, other_labels, other_code = _case_label(other)
+                if other_kind != "case" or other_code:
+                    break
+                arm = other_labels + arm
+                j -= 1
+    return {"kind": "case", "switch": selector, "arm": arm}
 
 
 def _condition_of_call(call) -> dict:
-    """Enter condition for one call node: {} guards or {"always": true}."""
+    """Enter condition for one call node: guards + runtime arms, both keys
+    on every row; an ungated call holds two empty lists."""
     path = _ancestor_path(call)
     guards: list[str] = []
+    arms: list[dict] = []
     for i in range(len(path) - 1, 0, -1):
-        if path[i].type in _CHAIN_TYPES:
+        node = path[i]
+        if node.type in _CHAIN_TYPES:
             guards.extend(_chain_guards(path, i))
-    return {"guards": guards} if guards else {"always": True}
-
-
-def _function_defs(root, name: str) -> list:
-    """Every function_definition node in the tree called *name*, byte order."""
-    found: list = []
-    stack = [root]
-    while stack:
-        node = stack.pop()
-        if node.type == "function_definition":
-            declarator = node.child_by_field_name("declarator")
-            ident = (find_identifier(declarator)
-                     if declarator is not None else None)
-            if ident is not None and _text(ident) == name:
-                found.append(node)
-        for child in node.children:
-            stack.append(child)
-    found.sort(key=lambda n: n.start_byte)
-    return found
+        elif node.type == "if_statement":
+            entry = _if_entry(node, path[i - 1])
+            if entry is not None:
+                arms.append(entry)
+        elif node.type in _LOOP_TYPES:
+            arms.append({"kind": "loop", "text": _loop_header(node)})
+        elif node.type == "case_statement":
+            entry = _case_entry(node)
+            if entry is not None:
+                arms.append(entry)
+    return {"guards": guards, "arms": arms}
 
 
 def _call_nodes(func_node) -> list:
@@ -170,8 +259,8 @@ def _resolve_son(name: str, father_file: str,
         return father_file
     if len(files) == 1:
         return next(iter(files))
-    logger.warning('son "%s" has definitions in %d files, none in the '
-                   "father's — recording him as external", name, len(files))
+    logger.debug('son "%s" has definitions in %d files, none in the '
+                 "father's — recording him as external", name, len(files))
     return None
 
 
@@ -191,14 +280,13 @@ def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
 
     def tree_for(file: str):
         if file not in trees:
-            with open(file, "rb") as f:
-                code = decode_file(f.read())
-            trees[file] = parser.parse(bytes(code, "utf8"))
+            trees[file] = load_raw_tree(file)
         return trees[file]
 
     fathers: list[dict] = []
     total_sites = 0
-    for name in entrances:  # all resolve: validate_entrances hard-failed otherwise
+    # all resolve: validate_entrances hard-failed otherwise
+    for _idx, _total, name in iter_progress(entrances, "Analyzing call sites"):
         file = sorted(files_by_name[name])[0]
         sites: list[dict] = []
         try:
@@ -221,6 +309,6 @@ def run_callsites(root_dir: str, entrances: list[str], records: list[dict],
     cache_path = os.path.join(
         cache_dir, f"{build_cache_name(root_dir, 'archdesign')}_fathers.json")
     write_json(cache_path, {"version": VERSION, "fathers": fathers})
-    logger.info("archdesign: %s fathers, %s call sites -> %s",
-                len(fathers), total_sites, cache_path)
+    logger.debug("archdesign: %s fathers, %s call sites -> %s",
+                 len(fathers), total_sites, cache_path)
     return fathers

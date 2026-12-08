@@ -125,12 +125,16 @@ def main() -> None:
     elif os.path.splitext(config_path)[1].lower() != ".toml":
         _usage_error(f"expected a .toml config file or a folder containing one, got: {config_path}")
 
-    dispatch(config_path)
+    try:
+        dispatch(config_path)
+    except KeyboardInterrupt:
+        # Ctrl+C is a decision, not a defect: the leading newline clears a
+        # half-drawn progress bar, exit 130 is the SIGINT convention.
+        # Handled inside main() so every entry point gets it — the console
+        # exe calls sys.exit(main()) directly, bypassing __main__ guards.
+        print("\nInterrupted.", file=sys.stderr)
+        raise SystemExit(130)
 
 
 if __name__ == "__main__":
-    try:
-        main()
-    except KeyboardInterrupt:
-        print("Interrupted.", file=sys.stderr)
-        sys.exit(130)
+    sys.exit(main())

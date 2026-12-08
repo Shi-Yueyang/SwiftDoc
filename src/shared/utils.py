@@ -76,9 +76,12 @@ def find_identifier(node):
     return None
 
 
-def iter_progress(items, label, width=24):
+def iter_progress(items, label=None, width=24):
+    """Yield ``(index, total, item)`` for items, drawing a stderr progress
+    bar per step. A missing *label* (or a non-tty stderr) draws nothing —
+    iteration is otherwise identical, so callers keep one code path."""
     total = len(items)
-    show_progress = total > 0 and sys.stderr.isatty()
+    show_progress = label is not None and total > 0 and sys.stderr.isatty()
 
     for index, item in enumerate(items, start=1):
         if show_progress:

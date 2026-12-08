@@ -15,7 +15,7 @@ import logging
 import chardet
 import tree_sitter_c
 from tree_sitter import Language, Parser
-from shared.utils import get_node_text, find_identifier, highlight_message, collect_source_files, filter_source_files_by_analyse_dirs
+from shared.utils import get_node_text, find_identifier, highlight_message, collect_source_files, filter_source_files_by_analyse_dirs, iter_progress
 
 logger = logging.getLogger(__name__)
 
@@ -106,7 +106,11 @@ def preprocess_c_code(code: str, defines: set | None = None,
     survives **except provably-false ones** (``#if 0``-style literal zero);
     macro conditions are never evaluated, so EVC and 300C code coexist in
     one parse.  Callers that need per-branch attribution walk the *raw*
-    source separately (see ``archdesign.callsites``).
+    source separately (see ``archdesign.callsites``).  Deleting
+    conditional-directive lines (and provably-false regions, whose
+    ``#elif``/``#else`` arms stay) is the only text change this mode makes —
+    ``archdesign.extract`` relies on that equivalence to pair cache records
+    with raw definitions (see ``archdesign.guards.body_key``).
 
     In both modes directive lines are stripped; other lines (including
     ``#define``) are emitted only while every open level is active.
@@ -816,8 +820,11 @@ def _augment_functions_from_raw_source(
 
 
 def scan_all_functions(project_dir, types_data, global_vars, analyse_dirs=None, defines=None,
-                       preprocess_mode="collapse"):
-    """Scan .c files and return a list of function dicts (no cache I/O)."""
+                       preprocess_mode="collapse", progress=None):
+    """Scan .c files and return a list of function dicts (no cache I/O).
+
+    *progress* is an optional label for the per-file stderr progress bar.
+    """
     c_files = collect_source_files(project_dir, (".c",))
     if analyse_dirs is not None:
         c_files = filter_source_files_by_analyse_dirs(c_files, analyse_dirs)
@@ -829,7 +836,7 @@ def scan_all_functions(project_dir, types_data, global_vars, analyse_dirs=None, 
     type_refs = types_data.get("type_references", {})
     global_lookup = build_global_lookup(global_vars)
     all_functions = []
-    for cf in c_files:
+    for _idx, _total, cf in iter_progress(c_files, progress):
         funcs = extract_functions_from_c_file(cf, type_refs, global_lookup, defines=defines,
                                               preprocess_mode=preprocess_mode)
         all_functions.extend(funcs)

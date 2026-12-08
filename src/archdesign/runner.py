@@ -21,7 +21,7 @@ def _resolve_relative(value: str, base_dir: str) -> str:
 
 
 def run(config_path: str, raw_config: dict) -> None:
-    """Validate the archdesign TOML at *config_path* and run stage 1.
+    """Validate the archdesign TOML at *config_path* and run the pipeline.
 
     The config is (re)parsed through this doctype's own ``load_toml`` —
     schema ownership stays here, cli only pre-reads the ``type`` key.
@@ -43,4 +43,5 @@ def run(config_path: str, raw_config: dict) -> None:
         ensure_ai_config_interactive()
 
     pipeline.run(root_dir=root_dir, cache_dir=cache_dir,
-                 entrances=config["entrances"], config_path=config_path)
+                 entrances=config["entrances"], config_path=config_path,
+                 ai=config["ai"])

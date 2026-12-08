@@ -84,6 +84,18 @@ class TestIterProgress:
         assert len(results) == 1
         assert results[0] == (1, 1, "x")
 
+    def test_no_label_is_silent_passthrough(self, capsys):
+        # scan_all_functions and friends pass progress=None by default
+        results = list(iter_progress(["a", "b"], None))
+        assert results == [(1, 2, "a"), (2, 2, "b")]
+        captured = capsys.readouterr()
+        assert captured.err == ""
+
+    def test_items_stay_intact(self):
+        pairs = [(("n", "f"), [1])]
+        results = list(iter_progress(pairs, "Grouped"))
+        assert results[0] == (1, 1, (("n", "f"), [1]))
+
 
 class TestHighlightMessage:
     def test_returns_colored_when_tty(self):

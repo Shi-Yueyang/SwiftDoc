@@ -1,8 +1,9 @@
 # archdesign Pipeline Design
 
-Status: **stages 1-2 implemented** — record-guard extraction with the
-entrance gate, and call-site guard analysis; `pipeline.run()` raises
-`NotImplementedError` for stages 3-4.
+Status: **stages 1-3 implemented** — record-guard extraction with the
+description graft and the entrance gate, call-site analysis with guards
+and runtime arms, and AI enrichment of the son set; `pipeline.run()`
+raises `NotImplementedError` for stage 4 (docgen).
 Sample config: `examples/ad-example-ato/archdesign.toml`.
 Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
@@ -22,8 +23,10 @@ The family is a graph, not a tree, and the caches are shaped accordingly:
 - a son may himself be a father — docgen cross-references him by name join;
 - edges may loop (mutual recursion) — depth-1 analysis is inherently cycle-safe.
 
-AI descriptions attach to sons: one description per son, keyed to his identity,
-shared by every father that calls him.
+AI descriptions are fields on function records in the functions cache: one
+description per `(name, file, guards)` body variant, shared by every father
+that calls him; a call whose condition matches one variant's definition
+`guards` reads that variant's description.
 
 ## Config shape
 
@@ -70,19 +73,48 @@ Walk `root_dir`, parse all `.c`/`.h` with `shared/parser` in **record-guard mode
 cache the results (see Cache shapes). Entrance names are validated against the
 function cache immediately after.
 
+Record-guard mode parses the union of macro branches, so one `#ifdef`-variant
+function in one file yields **one record per variant body**: the identity key
+is `(name, file, guards)`, where `guards` names the preprocessor chain
+enclosing the **definition** (`[]` = unconditional) — the build(s) in which
+that body is the live one. Each record is paired to its raw definition by
+body-text equality (`archdesign/guards.py`), not by position, and only
+records identical down to `guards` collapse (first kept). All
+duplicate-definition notices — kept variants, collapsed identicals, and
+cross-file duplicate sons — log at debug level: they are expected shapes.
+Two variant bodies of one entrance in one file resolve to that one file —
+they are not entrance ambiguity.
+
+The rewrite is read-modify-write: extraction grafts each old record's
+`ai_desc` onto its successor in the fresh list — identity
+`(name, file, guards)` first, then equal `normalized_body` within one
+`(name, file)` for drifted guard text and renames. First scan-order old
+record wins a body tie; an empty body never matches. The graft is
+archdesign-local (`extract.py`), not `shared/compare.py`: variant
+identity, file scope, and graft-on-every-match are archdesign semantics.
+A missing previous file is a first run; a corrupt one is `fail()` —
+silently reading nothing would void every paid description on disk. This
+rule maintains the cache's single invariant: **`ai_desc` present ⇔ it
+describes this record's current `normalized_body`**. A re-extract never
+discards the description of an unchanged body; a changed body's stale
+description vanishes with it — absence is both the staleness signal and
+the retry queue.
+
 ### Stage 2 — Call-site guard analysis
 
 Depth 1: for each entrance, read **his own body only**; every call
 expression becomes a row with the preprocessor chain enclosing it.
 
 ```jsonc
-{ "always": true }                              // unconditional
-{ "guards": ["PLATFORM_CVC_300C"] }             // #ifdef
-{ "guards": ["!PLATFORM_EVC"] }                 // #ifndef
-{ "guards": ["defined(A) && !defined(B)"] }     // complex #if
-{ "guards": ["!defined(A)", "FEATURE_X"] }      // #elif
-{ "guards": ["!defined(A)", "!FEATURE_X"] }     // chain's #else
+{ "guards": [], "arms": [] }                            // nothing gates it
+{ "guards": ["PLATFORM_CVC_300C"], "arms": [] }         // #ifdef
+{ "guards": ["!PLATFORM_EVC"], "arms": [] }             // #ifndef
+{ "guards": ["defined(A) && !defined(B)"], "arms": [] } // complex #if
+{ "guards": ["!defined(A)", "FEATURE_X"], "arms": [] }  // #elif
+{ "guards": ["!defined(A)", "!FEATURE_X"], "arms": [] } // chain's #else
 ```
+
+Every row carries both keys; `arms` is filled by the stage 2.x pass.
 
 Rules: guard text stays verbatim, outermost first. Chain arms are mutually
 exclusive, so `#elif`/`#else` rows also carry the negations of their
@@ -115,7 +147,8 @@ AI-free: stage 2 **recomputes every run**, no invalidation machinery.
 
 The call-site walk passes through `if`, loop, and `switch` constructs just
 as it passes through `preproc_*` nodes: each enclosing runtime construct
-contributes one `arms` entry to the row's condition, outermost first.
+contributes one `{kind, text}` `arms` entry to the row's condition,
+outermost first.
 Text is verbatim, never evaluated; negation is textual wrapping
 (`X` → `!X`, `expr` → `!(expr)`, `!(t)` → `t`). The constructs nest freely
 in real code — the ATO sample has 142 of its 236 `switch` blocks inside
@@ -129,22 +162,21 @@ guards, runtime arms:
   "guards": ["PLATFORM_CVC_300C"],
   "arms": [
     { "kind": "if",   "text": "precise_mode_active()" },
-    { "kind": "loop", "text": "i < RING_SIZE", "repeat": "0+" },
+    { "kind": "loop", "text": "for (i = 0; i < RING_SIZE; i = next(i))" },
     { "kind": "case", "switch": "msg_type", "arm": ["MSG_ACK", "MSG_NACK"] }
   ]
 }
 ```
 
-`always` means both lists empty. What contributes, per construct × the
-field the path passes through (call → root):
+Both keys sit on every row; a call nothing gates carries two empty lists.
+What contributes:
 
-| construct | test position | body / then | else / alternative |
-|---|---|---|---|
-| `if` | nothing — a test never gates itself | `text` | `!(text)` |
-| `while` / `for` | `repeat` only | `text`, `repeat: "0+"` | — |
-| `do` | `repeat` only | `text`, `repeat: "1+"` | — |
-| `switch` | nothing | nothing — the selector rides on the `case` entry | — |
-| `case` | — | `arm`: its label(s) | `default` → `!(every label)` |
+| construct | entry |
+|---|---|
+| `if` | its test text in the then-arm rows, `!(text)` in the else-arm rows; nothing for a call in the test itself |
+| `while` / `for` / `do` | its header `text` — on every call in the statement: body, test, or `for` clause alike |
+| `switch` | nothing of its own; its selector rides on the `case` entries |
+| `case` | its label(s) as `arm`; `default` carries the negation of every label in the switch body |
 
 - **Containment, not reachability**: a row gets the arms of the constructs
   that enclose it, nothing else. No backward scans — early-`return` gates,
@@ -156,27 +188,33 @@ field the path passes through (call → root):
   already-negated text peels (`!(t)` → `t`), so `!!` never stacks. No
   operator flips, no simplification, no macro expansion: `else` of
   `mode == RUN` is `"!(mode == RUN)"`; `door_opened == 0` stays
-  `door_opened == 0`. Every string is Ctrl-F-able into its source line.
+  `door_opened == 0`. Negation applies only to bare expressions — guard
+  conditions, `if` tests, `case` labels; loop headers and switch
+  selectors store as written and are never negated, so `!(while (…))`
+  is unconstructible. Every string is Ctrl-F-able into its source line.
 - **`if` statements are the only statement-level branching**: ternary
   `? :` and short-circuit `&&` / `||` never contribute text — calls inside
   them are ordinary sons taking conditions from enclosing constructs.
-- A call in a **test position** is a son in its own right: it carries the
-  enclosing arms, never its own construct's text — except under loops,
-  where the marker applies to the test call itself (`poll()` in
-  `while (poll())` runs on every check: `repeat: "1+"`; a `do`'s test is
-  `1+` too).
-- **Loops** bring cardinality, not conditions. Header text as written:
-  `while`/`do` store their condition; `for` stores the whole
-  `init; test; update` header — loop-control variables are part of the
-  text. Repetition shows in the enter-condition column; row source order
-  stands.
+- A call in a **test position** is a son in its own right: the call in an
+  `if` test or `switch` selector carries the enclosing arms, never its own
+  construct's text. Loops contribute by position-blind ancestorship, so
+  the loop entry holds even for a call in the loop's own test — `poll()`
+  in `while (poll())` rows as `text: "while (poll())"`, the header
+  naming it.
+- **Loops** contribute one entry per enclosing loop, its header verbatim:
+  `while (poll())`, `for (i = 0; i < n; i++)`, and a `do`'s trailing
+  `while (again())` — a do's header is split by its own body, and the
+  test substring is its verbatim form (loop-control variables are part of
+  the text). Repetition reads out of the header itself; `kind: "loop"`
+  is docgen's flag for it. Row source order stands.
 - **Switch**: the selector rides on the case entry; the `switch` node alone
   contributes nothing, and `case_statement` sits directly on the ancestor
   path. `arm` lists the labels attached to the reached body — a label-only
   `case` directly above stacks onto the same entry. `default` lists the
-  negation of every other label of its switch. **Fallthrough across
-  code-bearing cases is not scanned**: such a row under-states, never
-  mis-states.
+  negation of every label in the switch body — `#ifdef`-guarded labels
+  included; the sweep is lexical and consults nothing else. **Fallthrough
+  across code-bearing cases is not scanned**: such a row under-states,
+  never mis-states.
 - Guards and arms are independent lists, each outermost first; guards
   render outermost (compile-time before runtime).
 
@@ -185,14 +223,39 @@ type dispatch. AI-free, recomputed every run.
 
 ### Stage 3 — AI enrich
 
-- Sons are deduped by `(name, file)` across all fathers — one AI call per son,
-  whoever calls him. Prompt: *"describe in ≤6 words what this function
-  accomplishes from its father's perspective"*; the cached `return_type` +
-  `inputs` give the signature line the prompt is anchored on.
-- Descriptions are cached against the son's `body_md5` (hash of his
-  `normalized_body` at describe time), so unchanged sons are never re-described
-  (the change-gated reuse pattern of `shared/compare.py`). External sons have
-  no body on file: no `sons.json` record, an empty description row at docgen.
+- Runs after stage 2, on the live objects: the description scope is the
+  **son set** — the distinct `(son, file)` of the call-site rows, every
+  guard-variant record behind each name — so only functions a father
+  actually calls are ever paid for. `ai = "off"` skips the stage
+  entirely: carried descriptions survive in the cache untouched, and
+  undescribed sons simply stay bare.
+- The son set collapses to one record per `(name, file, guards)` — one AI
+  call per body variant, whoever calls him.
+- The prompt anchors on the record's `return_type` + `inputs`, then the
+  **readable body re-derived from the raw tree**: `normalized_body` is
+  whitespace-destroyed and the cache holds no `body_code` by design, so
+  enrich walks the raw source (`guards.py`'s definition pairing) only
+  for the records it is about to describe, truncated as moduledesign's
+  prompt truncates.
+- The ask: what the function accomplishes **from its father's
+  perspective**, 简洁中文、**不超过 20 字** — the same Chinese prompt
+  culture as `shared/ai.py`.
+- Enrich describes every son record **lacking** `ai_desc`, and only a
+  successful call writes the field. There is nothing to re-check:
+  stage 1's graft rule guarantees a present `ai_desc` describes this
+  exact body, so unchanged variants are never re-described and the
+  per-run cost is new-or-changed sons.
+- A failed attempt (retries exhausted in `shared/ai.py`) leaves
+  `ai_desc` absent — the next run enriches it again. No failure marker
+  is cached; archdesign never stores moduledesign's `AI_FAILED` text.
+- Enrich is the sole writer of `ai_desc`. It mutates the live records
+  and atomically rewrites the functions cache **after every AI
+  response**, so an interrupt never loses a paid description — the next
+  run's stage-1 graft carries whatever landed. A final rewrite closes
+  the stage, leaving the written file equal to the returned records,
+  per the data-flow rule.
+- External sons have no record and no body: their rows render without a
+  description.
 
 ### Stage 4 — Docgen
 
@@ -205,13 +268,20 @@ Per-entrance table:
 
 | Enter condition | Son (called) | What it does |
 |---|---|---|
-| `always` | `Safety_layer_initialize()` | init safety layer state |
-| `PLATFORM_EVC` | `Interface_adapter_evc_atp_msg_input_prepare()` | pack EVC ATP messages |
-| `PLATFORM_CVC_300C` | `Other_app_msg_read()` | read platform app messages |
+| `always` | `Safety_layer_initialize()` | 初始化安全层状态 |
+| `PLATFORM_EVC` | `Interface_adapter_evc_atp_msg_input_prepare()` | 打包EVC方向ATP报文 |
+| `PLATFORM_CVC_300C` | `Other_app_msg_read()` | 读取平台应用报文 |
+
+The What-it-does column is the son record's `ai_desc` — concise Chinese,
+under 20 characters; a son never described (ai off, or every attempt
+failed) renders the cell empty.
 
 A son who is a listed entrance elsewhere renders as a **cross-reference row**
 ("→ documented as entrance #4"): one description, one section, joined by name at
-render time. Call-graph PNGs per father are optional, via `shared/images.py`.
+render time. A son with variant records renders each variant's description
+beside its definition `guards` — the condition column tells every build
+which line is its own. Call-graph PNGs per father are optional, via
+`shared/images.py`.
 
 ## Cache shapes
 
@@ -221,28 +291,27 @@ Flat files directly in the shared cache dir, one name format:
 isolation boundary: record-guard-mode bytes and collapse-mode bytes for one
 project never share a file.
 
-Every file carries `"version"`. The one hash in the design is `body_md5` per
-son record in `sons.json`: the fingerprint of the body that was described,
-compared against the functions cache at enrich time to choose reuse vs
-re-describe. Nothing else needs invalidation logic — stage 2's raw walk is
+Every file carries `"version"`. The design holds **no hashes**: description
+staleness is decided at extraction time by body-text equality — the
+archdesign-local stage-1 graft rule — not by a seal an enrich step must
+verify. Nothing needs invalidation logic beyond that: stage 2's raw walk is
 cheap and AI-free, so `fathers.json` is rewritten every run.
 
 | File | Contents | Lifetime |
 |---|---|---|
-| `…_archdesign_functions.json` | record-guard extraction index: name, file, signature, `normalized_body`. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | rewritten every run |
-| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence in source order, each `{son, file (null → external), condition {guards[], arms[]}}` (`always` = both lists empty); unresolved entrances never reach it — validation aborted the run; header `version` | rewritten every run |
-| `…_archdesign_sons.json` | `"sons"` map keyed `name\|file` → `{body_md5, ai_desc}` | survives entrance-list edits; `body_md5` handles staleness |
+| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc`, the one enrich field, present only when it describes the record's current body. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | rewritten every run; `ai_desc` carried by the stage-1 body-equality rule, then rewritten by enrich with the described records |
+| `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence in source order, each `{son, file (null → external), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists; unresolved entrances never reach it — validation aborted the run; header `version` | rewritten every run |
 
 Conventions: the cache stores complete, raw call sites and conditions;
 filtering, platform emphasis, and formatting happen at docgen time only.
-Every `file` field is an absolute path, in all three caches.
+Every `file` field is an absolute path, in both caches.
 
 **Data flow rule: caches are the cross-run contract, never an intra-run
 bus.** Inside one consecutive run, each stage returns its product and the
 next stage consumes the live objects — nothing reloads a JSON file that the
 same run just wrote (`records` flows from stage 1 to stages 2+ in memory;
 `fathers` will flow from stage 2 to stages 3+ the same way). Producers still
-write every file they own: the disk copies serve the *next* run (`sons.json`
+write every file they own: the disk copies serve the *next* run (description
 reuse across entrance-list edits, AI change gating) and human review. A
 returned list and its written file are always equal; that identity is what
 makes the in-memory handoff safe, and it is test-enforced.
@@ -256,9 +325,12 @@ Composed from shared primitives, per run:
 1. `fathers.json` is recomputed every run (raw walk, no AI), so `entrances`
    edits, `#ifdef` guard edits, and `if`/loop/switch edits always land — no
    invalidation machinery;
-2. `shared/compare.compare_functions` over the son set — only modified or added
-   sons trigger AI re-describes; renames transfer `ai_desc` (archdesign passes
-   `("ai_desc",)` as its `desc_fields`).
+2. description reuse rides on stage 1's graft rule (see Stage 1): the
+   previous functions cache is loaded and `ai_desc` is carried onto fresh
+   records on body-text equality only — modified and added records arrive
+   without one, and stage 3 describes exactly the son records that lack
+   `ai_desc`. No hash, no diff object crossing stages, no second
+   change-check anywhere.
 
 ## Package layout
 
@@ -269,11 +341,14 @@ archdesign/
   config.py       # v2 schema above
   runner.py       # run(config_path, raw_config): validation, path resolution
                   # (relative to config dir), AI onboarding trigger
-  extract.py      # stage 1: shared/parser record-guard scan, functions cache,
+  extract.py      # stage 1: shared/parser record-guard scan, the ai_desc
+                  # graft against the previous cache, functions cache write,
                   # then the entrance gate (calls entrances.py; aborts on miss)
   entrances.py    # hard entrance validation: name -> unique file or fail()
   callsites.py    # stage 2 ancestor walk: call sites + enter conditions
-  enrich.py       # stage 3 son dedupe, shared/ai.py calls, description cache
+  enrich.py       # stage 3: son-set variant dedupe, raw-tree body fetch,
+                  # shared/ai.py calls for records lacking ai_desc
+                  # (Chinese, <20 chars), rewrites the functions cache
   docgen.py       # stage 4 + generators/ (markdown, docx)
 ```
 
@@ -285,7 +360,7 @@ language tier:
 ```
 shared/parser/     functions.py · globals.py · types.py   pure extraction, no AI, no cache writes
 shared/models.py   FuncDef, GlobalVar, TypeDef, TypesData, FuncInput, FuncReturn (TypedDicts)
-shared/cache.py    atomic load/write for the three JSON kinds
+shared/cache.py    atomic load/write for the JSON caches
 shared/compare.py  diff mechanism + rename correlation; transfers take desc_fields
 shared/images.py   Pillow call-graph renderer
 ```

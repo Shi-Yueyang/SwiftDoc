@@ -1,6 +1,6 @@
 # archdesign cache shapes — illustrative example
 
-Hand-authored snippets of the three cache files for `examples/ad-example-ato`,
+Hand-authored snippets of the two cache files for `examples/ad-example-ato`,
 based on its real `ato_main.c` content: arrays shortened, bodies elided with
 `…`, project key shown as `ato_9f3c21` (real value from
 `build_cache_name(root_dir, "archdesign")`).
@@ -17,14 +17,29 @@ call site = one father→son edge in the father's body.
 
 ## 1. `ato_9f3c21_archdesign_functions.json`
 
-The record-guard-mode function index. Stage 1 writes it; everything below uses
-it: father validation, son lookup, description staleness checks. Globals and
-types are parser-internal inputs and live in memory only. The fields serve
-identity, resolution, and comparison:
+The record-guard-mode function index, and the whole description store.
+Stage 1 writes every structure field; stage 3 writes `ai_desc` **on the same
+records**. Everything else reads it: father validation, son lookup, staleness
+by body text. Globals and types are parser-internal inputs and live in memory
+only. The fields serve identity, resolution, and comparison:
 
-- `name` + `file` → identity (the `(name, file)` key convention),
+- `name` + `file` + `guards` → identity (the `(name, file, guards)` key
+  convention — one record per `#ifdef`-variant body of a function),
 - `return_type` + `inputs` → the signature that anchors stage 3's prompt,
-- `normalized_body` → the comparison text behind `body_md5` in sons.json.
+- `normalized_body` → the comparison text behind the description carry,
+- `guards` (definition-site) → the chain enclosing **this body's**
+  definition: `[]` unconditional, e.g. `["PLATFORM_EVC"]` on the EVC variant
+  — the build(s) in which this body is the live one, and the pairing a
+  docgen row uses to select which variant's description its build reads,
+- `ai_desc` → the one enrich field: 简洁中文、不超过 20 字, what the son
+  accomplishes from its father's perspective. Present **only when it
+  describes this record's current `normalized_body`** — extraction's
+  graft carries it across rewrites on body-text equality (archdesign-
+  local: identity first, body-equal rename/guard-drift fallback within
+  one `(name, file)`; corrupt previous cache → `fail()`, missing one =
+  first run), and only a successful AI call ever sets it. Absence is both
+  staleness signal and retry queue; the cache holds no hashes and no
+  failure markers.
 
 Call lists are **not** stored: guards exist only in the raw source, so stage 2
 re-derives call sites there — a cached `calls` list from the directive-stripped
@@ -40,20 +55,37 @@ text could only contradict it.
       "file": "…/ato_main.c",
       "return_type": "void",
       "inputs": [],
-      "normalized_body": "voidATO_interface_input_proc(void){Input_time_proc();Interface_adapter_evc_atp_msg_input_prepare();Other_app_msg_read();…"
+      "normalized_body": "voidATO_interface_input_proc(void){Input_time_proc();Interface_adapter_evc_atp_msg_input_prepare();Other_app_msg_read();…",
+      "guards": []                      // unconditional definition
       // no calls, no called_by, no conditional_macros here: stage 2's raw
       // walk re-derives call sites with their guards; depth-1 stages read
       // neither parser extra. A son's own definition-gating is not his
       // call-site condition.
+      // An entrance nobody calls is never a son: no ai_desc here.
+    },
+    {
+      "name": "ATP_output_process",   // one file, two #ifdef-variant bodies —
+      "file": "…/INTERFACE/ATP/atp_manager.c",
+      "normalized_body": "GENERIC_FIFO_BIG_ELEMENTelement={0};ATP_output_cycle_msg_generate(elem…",
+      "guards": ["PLATFORM_EVC"],
+      "ai_desc": "队列输出EVC方向报文"    // each variant is described from,
+    },                                  // and carried on, its own body
+    {
+      "name": "ATP_output_process",
+      "file": "…/INTERFACE/ATP/atp_manager.c",
+      "normalized_body": "…",
+      "guards": ["PLATFORM_CVC_300C"],
+      "ai_desc": "打包300C方向ATP输出"
     },
     {
       "name": "TIU_input_read",
       "file": "…/INTERFACE/TIU/tiu_input.c",
-      "normalized_body": "…"
-      // same shape, fields elided; descriptions live in sons.json,
-      // under the same identity
+      "normalized_body": "…",
+      "guards": [],
+      "ai_desc": "读取TIU报文入输入队列"
     }
-    // … every parsed function, flat list
+    // … every parsed function, flat list; described sons carry ai_desc,
+    //   undescribed records omit it
   ]
 }
 ```
@@ -65,8 +97,8 @@ text could only contradict it.
 The stage-2 product: one record per configured father, config order; **one row
 per textual call occurrence**, source order (repeats collapse only at docgen).
 Each row carries its enter condition from the preprocessor-guard ancestor walk
-— condition vocabulary: `always` or `guards[]`, each guard the directive's own
-condition text, verbatim; `#elif`/`#else` rows also carry the negations of
+— condition vocabulary: `guards[]` + `arms[]`, both keys on every row; each
+guard is the directive's own condition text, verbatim; `#elif`/`#else` rows also carry the negations of
 their chain's earlier arms, so a row's guards are exactly the condition that
 must hold for that call. A father's file-wide `#ifdef` shows on every row's
 condition; a son's own definition-gating is not his call-site condition. The
@@ -87,22 +119,22 @@ invalidation logic.
         {
           "son": "Input_time_proc",
           "file": "…/FUNCTION/DATA/time_proc.c",
-          "condition": { "always": true }
+          "condition": { "guards": [], "arms": [] }
         },
         {
           "son": "Interface_adapter_evc_atp_msg_input_prepare",
           "file": "…/interface_adapter_evc.c",
-          "condition": { "guards": ["PLATFORM_EVC"] }
+          "condition": { "guards": ["PLATFORM_EVC"], "arms": [] }
         },
         {
           "son": "Other_app_msg_read",
           "file": "…/INTERFACE/CS/other_app_msg.c",
-          "condition": { "guards": ["PLATFORM_CVC_300C"] }
+          "condition": { "guards": ["PLATFORM_CVC_300C"], "arms": [] }
         },
         {
           "son": "TIU_input_read",
           "file": "…/INTERFACE/TIU/tiu_input.c",
-          "condition": { "guards": ["PLATFORM_CVC_300C"] }   // directive text kept verbatim; nothing is evaluated
+          "condition": { "guards": ["PLATFORM_CVC_300C"], "arms": [] }   // directive text kept verbatim; nothing is evaluated
         }
         // file: null → son defined outside the tree (external, kept as a row);
         // a son who is himself a listed father is flagged at docgen by joining
@@ -118,7 +150,8 @@ invalidation logic.
 
 The same ancestor walk reads runtime arms (stage 2.x): an ordered `arms`
 list beside `guards`, outermost first, kind-tagged entries — an `else` arm
-as its negated text, a `default` as its negated labels:
+as its negated text, a `default` as the negation of every label in the
+switch body, guarded ones included:
 
 ```jsonc
 {
@@ -128,7 +161,7 @@ as its negated text, a `default` as its negated labels:
     "arms": [
       { "kind": "if",   "text": "precise_mode_active()" },
       { "kind": "if",   "text": "!(mode == RUN)" },   // else arm: negated, in the same list
-      { "kind": "loop", "text": "i < RING_SIZE", "repeat": "0+" },
+      { "kind": "loop", "text": "for (i = 0; i < RING_SIZE; i = next(i))" },
       { "kind": "case", "switch": "msg_type", "arm": ["MSG_TYPE_ACK", "MSG_TYPE_NACK"] }
     ]
   }
@@ -137,60 +170,40 @@ as its negated text, a `default` as its negated labels:
 
 (`arm` lists the labels attached to one body; a label-only `case` directly
 above stacks in. Fallthrough across code-bearing cases is not recorded. A
-test-position call under a loop carries `repeat` only.)
+loop entry covers every call in its statement — body, test, or `for`
+clause alike.)
 
 Commented-out calls never appear — tree-sitter sees no call node.
 
 ---
 
-## 3. `ato_9f3c21_archdesign_sons.json`
-
-AI descriptions, keyed to son identity: `name|file`. One son, one description,
-shared by every father that calls him; edits to the entrance list leave this
-file untouched. Each record's `body_md5` is the fingerprint of the
-`normalized_body` **that was described** — enrich compares it against the
-functions cache: equal → reuse, differ → re-describe in place. `name`/`file`
-come from the key; records stay minimal.
-
-```jsonc
-{
-  "version": "0.1.0",
-  "sons": {
-    "Input_time_proc|…/FUNCTION/DATA/time_proc.c": {
-      "body_md5": "b41a72c1",
-      "ai_desc": "refresh cached time input"
-    },
-    "TIU_input_read|…/INTERFACE/TIU/tiu_input.c": {
-      "body_md5": "77e0c9d3",
-      "ai_desc": "pull TIU messages into input queue"
-    },
-    "Other_app_msg_read|…/INTERFACE/CS/other_app_msg.c": {
-      "body_md5": "9c2240aa",
-      "ai_desc": "read inter-app platform messages",
-      "ai_failed": false              // true → retried next run (AI_FAILED sentinel)
-    }
-    // ai_desc: ≤6 words, father's-perspective phrasing
-  }
-}
-```
-
----
-
 ## Scope
 
-- **Functions index fields:** identity, signature, `normalized_body` only —
-  no call lists (stage 2 re-derives call sites, with their guards, from raw
-  source), no `called_by`, no function-level `conditional_macros` (depth-1
-  stages read neither).
-- **Conditions:** `always` or `guards[]`, each an `#if`/`#ifdef` directive's
-  own condition text kept verbatim (`"!PLATFORM_EVC"`, `"defined(A) &&
+- **Functions index fields:** identity, signature, `normalized_body`,
+  definition `guards`, plus `ai_desc` written in place — no separate
+  description file, no hashes, no failure markers; no call lists (stage 2
+  re-derives call sites, with their guards, from raw source), no
+  `called_by`, no function-level `conditional_macros` (depth-1 stages read
+  neither).
+- **One description store, two writers:** extraction owns structure fields,
+  enrich owns `ai_desc`; extraction grafts `ai_desc` across every rewrite
+  **only on body-text equality** (identity first, body-equal fallback within
+  one `(name, file)`), so the field is present exactly when it describes the
+  record's current body.
+- **`ai = "off"`:** stage 3 runs no AI and writes nothing new — carried
+  descriptions survive extraction untouched, undescribed sons render with
+  an empty description cell.
+- **Conditions:** every row carries `guards[]` and `arms[]`; each guard is an
+  `#if`/`#ifdef` directive's own condition text kept verbatim (`"!PLATFORM_EVC"`, `"defined(A) &&
   !defined(B)"`). Chain arms are recorded structurally: an `#elif` row gains
   the negations of its chain's earlier arms, an `#else` row of all arms —
   wrapping text, never evaluating it, so the guards list is exactly the
   enter condition. `arms` (stage 2.x) is the runtime layer of the same
   condition object — kind-tagged entries (`if` / `loop` / `case`),
-  outermost first, under the same negation rule; `always` means both
-  lists are empty.
+  outermost first, under the same negation rule: loop texts are headers
+  verbatim (`while (poll())`, `for (i = 0; i < n; i++)`, a do's trailing
+  `while (again())`) and never negated — only bare expressions take `!`;
+  a call nothing gates carries two empty lists.
 - **Unresolved entrance:** hard `fail()` at validation — loud error with
   did-you-mean hints, run aborts before analysis stages; no stub rows, no
   partial document, no downstream error branches.
