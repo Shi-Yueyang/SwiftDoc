@@ -2,7 +2,8 @@
 
 Status: **stages 1-3 implemented, behind a freshness gate** — record-guard
 extraction with the description graft and the entrance gate, call-site
-analysis with guards and runtime arms, and AI enrichment of the son set;
+analysis with guards and runtime arms, and AI enrichment of son and father
+records plus every father's input entries;
 unchanged code and entrances make stages 1-2 hand their caches to stage 3
 instead of running; `pipeline.run()` raises `NotImplementedError` for
 stage 4 (docgen).
@@ -27,9 +28,12 @@ The family is a graph, not a tree, and the caches are shaped accordingly:
 - edges may loop (mutual recursion) — depth-1 analysis is inherently cycle-safe.
 
 AI descriptions are fields on function records in the functions cache: one
-description per `(name, file, guards)` body variant, shared by every father
-that calls him; a call whose condition matches one variant's definition
-`guards` reads that variant's description.
+`ai_desc` per `(name, file, guards)` body variant — for a son, what it
+does from the caller's perspective, shared by every father that calls him;
+for a configured father, what the entrance does as a whole — plus, on a
+configured father's record only, one `ai_desc` per **input entry**. A call
+whose condition matches one variant's definition `guards` reads that
+variant's description; the entrance's input table reads its inputs'.
 
 ## Config shape
 
@@ -131,20 +135,28 @@ cross-file duplicate sons — log at debug level: they are expected shapes.
 Two variant bodies of one entrance in one file resolve to that one file —
 they are not entrance ambiguity.
 
-The rewrite is read-modify-write: extraction grafts each old record's
-`ai_desc` onto its successor in the fresh list — identity
-`(name, file, guards)` first, then equal `normalized_body` within one
-`(name, file)` for drifted guard text and renames. First scan-order old
+The rewrite is read-modify-write: extraction grafts every old description
+onto its successor in the fresh list — identity `(name, file, guards)`
+first, then equal `normalized_body` within one `(name, file)` for drifted
+guard text and renames. The record `ai_desc` rides that match. Each
+**input** `ai_desc` additionally requires the input's identity tuple
+`(name, kind, type, direction)` to be unchanged, and is matched
+by that tuple, never by position — the parser emits globals from a set
+union, so their order can differ between runs. Every previous record with
+a body is indexed, not only described ones: the record summary and its
+input descriptions are independent fields, so a record whose summary call
+failed may still hold input text worth carrying. First scan-order old
 record wins a body tie; an empty body never matches. The graft is
 archdesign-local (`extract.py`), not `shared/compare.py`: variant
 identity, file scope, and graft-on-every-match are archdesign semantics.
 A missing previous file is a first run; a corrupt one is `fail()` —
 silently reading nothing would void every paid description on disk. This
-rule maintains the cache's single invariant: **`ai_desc` present ⇔ it
-describes this record's current `normalized_body`**. A re-extract never
+rule maintains the cache's invariant: **every `ai_desc` present ⇔ it
+describes its object's current state — the record's `normalized_body`, or
+the input's identity tuple within an unchanged body**. A re-extract never
 discards the description of an unchanged body; a changed body's stale
-description vanishes with it — absence is both the staleness signal and
-the retry queue.
+text vanishes with it — absence is both the staleness signal and the
+retry queue.
 
 ### Stage 2 — Call-site guard analysis
 
@@ -282,27 +294,38 @@ type dispatch. AI-free, recomputed every run.
 ### Stage 3 — AI enrich
 
 - Runs after stage 2, on the live objects: the description scope is the
-  **son set** — the distinct `(son, file)` of the call-site rows, every
-  guard-variant record behind each name — so only functions a father
-  actually calls are ever paid for. `ai = "off"` skips the stage
-  entirely: carried descriptions survive in the cache untouched, and
-  undescribed sons simply stay bare.
-- The son set collapses to one record per `(name, file, guards)` — one AI
-  call per body variant, whoever calls him.
+  **son set plus the father set** — the distinct `(son, file)` of the
+  call-site rows **and** every configured father's `(name, file)`, every
+  guard-variant record behind each name. A son is described from its
+  caller's perspective (only functions a father calls are paid that way);
+  a father that nothing in scope calls is described as the entry function
+  it is, so its own section carries a summary. Father records additionally
+  carry an `ai_desc` on **every input entry** — the input layer the
+  document renders in the entrance's input table; sons' inputs are never
+  described (no depth-1 section renders them). `ai = "off"` skips the
+  stage entirely: carried descriptions survive in the cache untouched,
+  and undescribed functions simply stay bare.
+- The scope collapses to one record per `(name, file, guards)` — one AI
+  call per body variant, whoever calls him. A record that is both a son
+  and a father is described once as a function, from the caller's side.
 - The prompt anchors on the record's `return_type` + `inputs`, then the
   **readable body re-derived from the raw tree**: `normalized_body` is
   whitespace-destroyed and the cache holds no `body_code` by design, so
   enrich walks the raw source (`guards.py`'s definition pairing) only
   for the records it is about to describe, truncated as moduledesign's
   prompt truncates.
-- The ask: what the function accomplishes **from its father's
-  perspective**, 简洁中文、**不超过 20 字** — the same Chinese prompt
-  culture as `shared/ai.py`.
-- Enrich describes every son record **lacking** `ai_desc`, and only a
-  successful call writes the field. There is nothing to re-check:
-  stage 1's graft rule guarantees a present `ai_desc` describes this
-  exact body, so unchanged variants are never re-described and the
-  per-run cost is new-or-changed sons.
+- The ask: for a son, what the function accomplishes **from its
+  father's perspective**; for a father, what the **entry function** as a
+  whole accomplishes; for one of a father's input entries, what that
+  input supplies or consumes (its siblings listed beside it). All
+  简洁中文、**不超过 20 字**, the same Chinese prompt culture as
+  `shared/ai.py`.
+- Enrich describes every scoped record's missing summary and every
+  undescribed father-input entry — **one call per missing item** — and
+  only a successful call writes that field. There is nothing to re-check:
+  stage 1's graft rule guarantees a present `ai_desc` describes its
+  object's current state, so unchanged records and inputs are never
+  re-described and the per-run cost is new-or-changed items.
 - A failed attempt (retries exhausted in `shared/ai.py`) leaves
   `ai_desc` absent — the next run enriches it again. No failure marker
   is cached; archdesign never stores moduledesign's `AI_FAILED` text.
@@ -338,7 +361,7 @@ AI-free, so `fathers.json` rewrites on every gate miss.
 
 | File | Contents | Lifetime |
 |---|---|---|
-| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc`, the one enrich field, present only when it describes the record's current body. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (`ai_desc` carried by the stage-1 body-equality rule); on a hit the file is loaded and enrich rewrites it after each AI response |
+| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc` fields, written only by enrich: one on the record, present only when it describes the record's current body, and one on each **input entry of a configured father**, present only when it describes that input's current identity tuple. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (all `ai_desc` fields carried by the stage-1 body+identity rule); on a hit the file is loaded and enrich rewrites it after each AI response |
 | `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence × resolved candidate file in source order, each `{son, file (multi-TU sons: one row per file; null → defined only outside the tree), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists — plus `callers` (unique in-tree caller names, collapsed to a list: the doc cites callers by name); unresolved entrances never reach it — validation aborted the run; headers `version`, `code_stamp`, `entrances` | rewritten on every gate miss (entrance-list edits and code edits both count as misses); reused on hits |
 
 Conventions: the cache stores complete, raw call sites and conditions;
@@ -368,11 +391,12 @@ Composed per run:
    `entrances` edits, `#ifdef` guard edits, and `if`/loop/switch edits
    always land — no per-record invalidation machinery;
 3. description reuse rides on stage 1's graft rule (see Stage 1): the
-   previous functions cache is loaded and `ai_desc` is carried onto fresh
-   records on body-text equality only — modified and added records arrive
-   without one, and stage 3 describes exactly the son records that lack
-   `ai_desc`. No per-record hash, no diff object crossing stages, no
-   second change-check anywhere.
+   previous functions cache is loaded and each `ai_desc` is carried onto
+   fresh records on body-text equality — an input's text additionally
+   needs its identity tuple — modified and added items arrive without
+   one, and stage 3 describes exactly the items that lack `ai_desc`. No
+   per-record hash, no diff object crossing stages, no second change-check
+   anywhere.
 
 ## Package layout
 
@@ -388,9 +412,10 @@ archdesign/
                   # then the entrance gate (calls entrances.py; aborts on miss)
   entrances.py    # hard entrance validation: name -> unique file or fail()
   callsites.py    # stage 2 ancestor walk: call sites + enter conditions
-  enrich.py       # stage 3: son-set variant dedupe, raw-tree body fetch,
-                  # shared/ai.py calls for records lacking ai_desc
-                  # (Chinese, <20 chars), rewrites the functions cache
+  enrich.py       # stage 3: son+father variant dedupe, raw-tree body fetch,
+                  # shared/ai.py calls for records and father inputs
+                  # lacking ai_desc (Chinese, <20 chars), rewrites the
+                  # functions cache
   docgen.py       # stage 4 + generators/ (markdown, docx)
 ```
 

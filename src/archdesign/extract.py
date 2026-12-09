@@ -12,16 +12,19 @@ moduledesign AI fields are likewise not written here. Globals and types are
 parser-internal inputs: read into memory, never cached.
 
 This cache is also the **whole description store** by design: stage 3 owns
-the one description field ``ai_desc`` (concise Chinese, under 20
-characters), written onto these same records — no ``body_md5`` seal, no
-failure marker; ``ai_desc`` present means it describes the record's current
-``normalized_body``. That invariant is extraction's to maintain too: the
-rewrite is read-modify-write, grafting each old ``ai_desc`` onto its
-successor only on body-text equality (identity first, body-equal fallback
-within one ``(name, file)``; a corrupt previous cache fails the run —
-archdesign-local logic, not ``shared/compare.py``). A changed body's stale
-description vanishes with it: absence is both the staleness signal and
-stage 3's retry queue.
+the ``ai_desc`` fields (concise Chinese, under 20 characters) — one on the
+record and, for configured fathers, one on each input entry. No
+``body_md5`` seal, no failure marker: a present ``ai_desc`` means it
+describes its enclosing object's current state — the record's
+``normalized_body``, or the input's identity tuple within an unchanged
+body. That invariant is extraction's to maintain too: the rewrite is
+read-modify-write, grafting every old description onto its successor on
+body-text equality (identity first, body-equal fallback within one
+``(name, file)``; a corrupt previous cache fails the run — archdesign-local
+logic, not ``shared/compare.py``). Input descriptions additionally require
+an unchanged identity tuple and are matched by that tuple, never by
+position. A changed body's stale text vanishes with it: absence is both
+the staleness signal and stage 3's retry queue.
 
 ``keep_all`` parses the union of macro branches, so one ``#ifdef``-variant
 function in one file yields **one record per variant body** — the identity
@@ -54,7 +57,10 @@ logger = logging.getLogger(__name__)
 
 # The one hash-free record archdesign's cache keeps per function variant.
 _RECORD_FIELDS = ("name", "file", "return_type", "inputs", "normalized_body")
-_INPUT_FIELDS = ("name", "type", "kind", "direction", "type_ref")
+_INPUT_FIELDS = ("name", "type", "kind", "direction")
+# The identity tuple of one input entry across extractions: an input
+# description is carried only onto an entry whose tuple is unchanged.
+_INPUT_IDENTITY = ("name", "kind", "type", "direction")
 
 
 def _cache_path(cache_dir: str, root_dir: str, kind: str) -> str:
@@ -162,21 +168,52 @@ def _load_previous_records(cache_path: str) -> list[dict]:
     return [r for r in records if isinstance(r, dict)]
 
 
+def _described(value) -> bool:
+    """A cached description is a non-empty string; anything else is absence."""
+    return isinstance(value, str) and bool(value.strip())
+
+
+def _input_identity(inp: dict) -> tuple:
+    """The cross-extraction identity of one input entry."""
+    return tuple(inp.get(key) for key in _INPUT_IDENTITY)
+
+
+def _carry_input_descriptions(record: dict, old: dict) -> None:
+    """Graft each old input ``ai_desc`` onto the new input with the same
+    identity tuple — never by position, because the parser emits globals
+    from a set union and order can differ between runs. Called only for a
+    body-equal old record: a changed body drops every input description,
+    even if the signature is untouched."""
+    by_identity: dict[tuple, list[str]] = {}
+    for old_input in old.get("inputs") or []:
+        desc = old_input.get("ai_desc")
+        if _described(desc):
+            by_identity.setdefault(_input_identity(old_input), []).append(desc)
+    for new_input in record.get("inputs") or []:
+        queue = by_identity.get(_input_identity(new_input))
+        if queue:
+            new_input["ai_desc"] = queue.pop(0)
+
+
 def _carry_descriptions(records: list[dict], previous: list[dict]) -> None:
-    """Graft each old ``ai_desc`` onto its successor in *records*, only on
-    body-text equality: identity ``(name, file, guards)`` first, then equal
-    ``normalized_body`` within one ``(name, file)`` for drifted guard text
-    and renames. First scan-order old record wins a body tie; an empty
-    body never matches. Grafted descriptions keep the invariant —
-    ``ai_desc`` present ⇔ it describes this record's current body."""
-    described = [
-        old for old in previous
-        if isinstance(old.get("ai_desc"), str) and old["ai_desc"].strip()
-        and old.get("normalized_body")
-    ]
+    """Graft each old record's ``ai_desc`` fields onto its successor in
+    *records*, only on body-text equality: identity ``(name, file, guards)``
+    first, then equal ``normalized_body`` within one ``(name, file)`` for
+    drifted guard text and renames. The record description rides that match;
+    input descriptions additionally require the same identity tuple on the
+    fresh entry.
+
+    Every previous record with a body is indexed — not only described ones —
+    because the record summary and its input descriptions are independent:
+    a record whose summary call failed may still hold input text worth
+    carrying. First scan-order old record wins a tie; an empty body never
+    matches. Grafted descriptions keep the invariant — ``ai_desc`` present ⇔
+    it describes this object's current state."""
     by_identity: dict[tuple, dict] = {}
     by_file: dict[tuple[str, str], list[dict]] = {}
-    for old in described:
+    for old in previous:
+        if not old.get("normalized_body"):
+            continue
         by_identity.setdefault(
             (old.get("name"), old.get("file"), tuple(old.get("guards") or [])),
             old)
@@ -192,8 +229,12 @@ def _carry_descriptions(records: list[dict], previous: list[dict]) -> None:
             old = next(
                 (o for o in by_file.get((record["name"], record["file"]), [])
                  if o["normalized_body"] == body), None)
-        if old is not None:
-            record["ai_desc"] = old["ai_desc"]
+        if old is None:
+            continue
+        desc = old.get("ai_desc")
+        if _described(desc):
+            record["ai_desc"] = desc
+        _carry_input_descriptions(record, old)
 
 
 def run_extract(root_dir: str, cache_dir: str, entrances: list[str],

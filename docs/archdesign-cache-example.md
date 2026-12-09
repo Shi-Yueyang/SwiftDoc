@@ -31,14 +31,27 @@ only. The fields serve identity, resolution, and comparison:
   definition: `[]` unconditional, e.g. `["PLATFORM_EVC"]` on the EVC variant
   — the build(s) in which this body is the live one, and the pairing a
   docgen row uses to select which variant's description its build reads,
-- `ai_desc` → the one enrich field: 简洁中文、不超过 20 字, what the son
-  accomplishes from its father's perspective. Present **only when it
-  describes this record's current `normalized_body`** — extraction's
-  graft carries it across rewrites on body-text equality (archdesign-
-  local: identity first, body-equal rename/guard-drift fallback within
-  one `(name, file)`; corrupt previous cache → `fail()`, missing one =
-  first run), and only a successful AI call ever sets it. Absence is both
-  staleness signal and retry queue; the cache holds no hashes and no
+- `ai_desc` → the enrich fields: 简洁中文、不超过 20 字. On the record:
+  what a son accomplishes from its father's perspective, or what a
+  configured father (an entrance) accomplishes as the entry function it
+  is. On each **input entry of a configured father**: what that input
+  supplies or consumes — e.g.
+  `{ "name": "ASM_ato_request_flag", "type": "OBS_BOOLEAN", "kind":
+  "Global variable", "direction": "in out", "ai_desc": "ATO请求标志" }`.
+  An input carries exactly `name`, `type`, `kind`, `direction` (plus this
+  field) — no `type_ref`: archdesign builds no type appendix, so the
+  parser's appendix code would always be empty. A field is present **only
+  when it describes its object's current state** — the record's
+  `normalized_body`, or the input's identity tuple `(name, kind, type,
+  direction)` within an unchanged body. Extraction's graft
+  carries record text on body-text equality (archdesign-local: identity
+  first, body-equal rename/guard-drift fallback within one
+  `(name, file)`); input text rides only the same body-equal record and
+  is matched **by tuple, never by position** (globals come from a set
+  union). Every previous record with a body is indexed — not only
+  described ones — so input text survives even when the record's summary
+  call failed. Only a successful AI call ever sets a field. Absence is
+  both staleness signal and retry queue; the cache holds no hashes and no
   failure markers.
 
 Call lists are **not** stored: guards exist only in the raw source, so stage 2
@@ -63,7 +76,9 @@ text could only contradict it.
       // walk re-derives call sites with their guards; depth-1 stages read
       // neither parser extra. A son's own definition-gating is not his
       // call-site condition.
-      // An entrance nobody calls is never a son: no ai_desc here.
+      // A configured entrance is a father record: described as an entry
+      // function even when nothing in the analyzed scope calls it, and
+      // every one of its input entries carries its own ai_desc.
     },
     {
       "name": "ATP_output_process",   // one file, two #ifdef-variant bodies —
@@ -200,19 +215,21 @@ Commented-out calls never appear — tree-sitter sees no call node.
 ## Scope
 
 - **Functions index fields:** identity, signature, `normalized_body`,
-  definition `guards`, plus `ai_desc` written in place — no separate
-  description file, no hashes, no failure markers; no call lists (stage 2
-  re-derives call sites, with their guards, from raw source), no
+  definition `guards`, plus `ai_desc` fields written in place (the
+  record's own, and one per input entry on a configured father) — no
+  separate description file, no hashes, no failure markers; no call lists
+  (stage 2 re-derives call sites, with their guards, from raw source), no
   `called_by`, no function-level `conditional_macros` (depth-1 stages read
   neither).
 - **One description store, two writers:** extraction owns structure fields,
-  enrich owns `ai_desc`; extraction grafts `ai_desc` across every rewrite
-  **only on body-text equality** (identity first, body-equal fallback within
-  one `(name, file)`), so the field is present exactly when it describes the
-  record's current body.
+  enrich owns the `ai_desc` fields; extraction grafts them across every
+  rewrite — record text on body-text equality (identity first, body-equal
+  fallback within one `(name, file)`), input text additionally on an
+  unchanged identity tuple, matched by tuple — so a field is present
+  exactly when it describes its object's current state.
 - **`ai = "off"`:** stage 3 runs no AI and writes nothing new — carried
-  descriptions survive extraction untouched, undescribed sons render with
-  an empty description cell.
+  descriptions survive extraction untouched, undescribed functions render
+  with an empty description cell.
 - **Conditions:** every row carries `guards[]` and `arms[]`; each guard is an
   `#if`/`#ifdef` directive's own condition text kept verbatim (`"!PLATFORM_EVC"`, `"defined(A) &&
   !defined(B)"`). Chain arms are recorded structurally: an `#elif` row gains

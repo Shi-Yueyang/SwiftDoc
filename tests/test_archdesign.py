@@ -232,7 +232,7 @@ class TestStage1Extract:
         # no conditional_macros
         for rec in data["functions"]:
             for inp in rec["inputs"]:
-                assert set(inp) <= {"name", "type", "kind", "direction", "type_ref"}
+                assert set(inp) <= {"name", "type", "kind", "direction"}
 
     def test_keep_all_unions_macro_branches(self, tmp_path):
         data = self._run_stage1(tmp_path, """
@@ -987,12 +987,23 @@ void main(void)
 class TestStage1DescriptionCarry:
     """Stage 1's graft: ``ai_desc`` rides a rewrite only on body-text
     equality — identity ``(name, file, guards)`` first, then equal body
-    within one ``(name, file)``; absence is staleness."""
+    within one ``(name, file)``; an input description additionally needs an
+    unchanged identity tuple. Absence is staleness."""
 
     @staticmethod
-    def _rec(name="f", file="a.c", guards=None, body="body", desc=None):
+    def _input(name="x", type_="int", direction="in", desc=None):
+        inp = {"name": name, "type": type_, "kind": "parameter",
+               "direction": direction}
+        if desc is not None:
+            inp["ai_desc"] = desc
+        return inp
+
+    @classmethod
+    def _rec(cls, name="f", file="a.c", guards=None, body="body", desc=None,
+             inputs=None):
         rec = {"name": name, "file": file, "return_type": "void",
-               "inputs": [], "normalized_body": body,
+               "inputs": inputs if inputs is not None else [],
+               "normalized_body": body,
                "guards": guards if guards is not None else []}
         if desc is not None:
             rec["ai_desc"] = desc
@@ -1039,6 +1050,108 @@ class TestStage1DescriptionCarry:
         got = self._carry([self._rec(desc="   ")])
         assert "ai_desc" not in got
 
+    # ── the input layer ─────────────────────────────────────────────
+
+    def test_input_description_carries_on_same_identity(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(inputs=[self._input()])]
+        _carry_descriptions(
+            fresh, [self._rec(inputs=[self._input(desc="输入值")])])
+        assert fresh[0]["inputs"][0]["ai_desc"] == "输入值"
+
+    def test_input_description_drops_on_type_change_but_summary_rides(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(
+            desc=None, inputs=[self._input(type_="unsigned")])]
+        _carry_descriptions(
+            fresh,
+            [self._rec(desc="摘要",
+                       inputs=[self._input(type_="int", desc="输入值")])])
+        assert fresh[0]["ai_desc"] == "摘要"
+        assert "ai_desc" not in fresh[0]["inputs"][0]
+
+    def test_input_description_drops_on_direction_change(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(inputs=[self._input(direction="in out")])]
+        _carry_descriptions(
+            fresh, [self._rec(inputs=[self._input(desc="输入值")])])
+        assert "ai_desc" not in fresh[0]["inputs"][0]
+
+    def test_input_description_drops_with_a_changed_body(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(body="new", inputs=[self._input()])]
+        _carry_descriptions(
+            fresh, [self._rec(body="old",
+                              inputs=[self._input(desc="输入值")])])
+        assert "ai_desc" not in fresh[0]["inputs"][0]
+
+    def test_input_descriptions_match_by_identity_not_position(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(inputs=[self._input(name="b"),
+                                   self._input(name="a")])]
+        _carry_descriptions(
+            fresh, [self._rec(inputs=[
+                self._input(name="a", desc="描述A"),
+                self._input(name="b", desc="描述B")])])
+        by_name = {i["name"]: i for i in fresh[0]["inputs"]}
+        assert by_name["a"]["ai_desc"] == "描述A"
+        assert by_name["b"]["ai_desc"] == "描述B"
+
+    def test_input_descriptions_carry_without_a_record_summary(self):
+        # the previous record may hold input text while its summary call
+        # failed — the graft indexes every record with a body, not only
+        # described ones
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(inputs=[self._input()])]
+        _carry_descriptions(
+            fresh, [self._rec(inputs=[self._input(desc="输入值")])])
+        assert "ai_desc" not in fresh[0]
+        assert fresh[0]["inputs"][0]["ai_desc"] == "输入值"
+
+    def test_duplicate_identities_pair_descriptions_in_order(self):
+        from archdesign.extract import _carry_descriptions
+        fresh = [self._rec(inputs=[self._input(), self._input()])]
+        _carry_descriptions(
+            fresh, [self._rec(inputs=[self._input(desc="第一"),
+                                      self._input(desc="第二")])])
+        assert [i["ai_desc"] for i in fresh[0]["inputs"]] == ["第一", "第二"]
+
+    def test_input_carry_end_to_end(self, tmp_path):
+        from archdesign.extract import run_extract
+        src = tmp_path / "a.c"
+        src.write_text("int g_state;\n"
+                       "void f(int x) { g_state = x; }\n"
+                       "void main(void) { f(1); }\n", encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        path = _cache_file(cache)
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+        record = next(r for r in data["functions"] if r["name"] == "f")
+        record["ai_desc"] = "写入状态"
+        for inp in record["inputs"]:
+            inp["ai_desc"] = f"描述{inp['name']}"
+        with open(path, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        record = next(r for r in records if r["name"] == "f")
+        assert record["ai_desc"] == "写入状态"
+        assert {i["name"]: i["ai_desc"] for i in record["inputs"]} \
+            == {"x": "描述x", "g_state": "描述g_state"}
+
+        # a signature edit leaves the body identical: the summary and the
+        # untouched input ride, the changed input's text is dropped
+        src.write_text("int g_state;\n"
+                       "void f(unsigned x) { g_state = x; }\n"
+                       "void main(void) { f(1); }\n", encoding="utf-8")
+        records = run_extract(str(tmp_path), cache, ["main"], "cfg.toml", "s1")
+        record = next(r for r in records if r["name"] == "f")
+        assert record["ai_desc"] == "写入状态"
+        by_name = {i["name"]: i for i in record["inputs"]}
+        assert "ai_desc" not in by_name["x"]
+        assert by_name["g_state"]["ai_desc"] == "描述g_state"
+
     def test_rewrite_end_to_end(self, tmp_path):
         from archdesign.extract import run_extract
         src = tmp_path / "a.c"
@@ -1076,7 +1189,7 @@ class TestStage1DescriptionCarry:
 
 
 class TestStage3Enrich:
-    """Stage 3: son-set scope, raw-tree body, absence-is-retry, one writer."""
+    """Stage 3: son∪father scope, raw-tree body, absence-is-retry, one writer."""
 
     SRC = (
         "void son_a(void) { read_tiu( msg ); }\n"
@@ -1118,27 +1231,55 @@ class TestStage3Enrich:
         with open(_cache_file(cache), encoding="utf-8") as fh:
             assert json.load(fh)["functions"] == out
 
-    def test_scope_is_the_undescribed_son_set(self, tmp_path, monkeypatch,
-                                              caplog):
+    def test_scope_is_sons_and_fathers(self, tmp_path, monkeypatch,
+                                       caplog):
         with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
             out, calls, _cache = self._enrich(tmp_path, monkeypatch)
         # a perfect run: one INFO summary, no failure lines
         summaries = [r.getMessage() for r in caplog.records
-                     if "described 3/3 son records" in r.getMessage()]
+                     if "described 4/4 function records" in r.getMessage()]
         assert len(summaries) == 1
         assert not any("retry" in m for m in summaries)
-        # son_a once, each son_b variant once; the entrance, the uncalled
-        # function, and the external son are never paid for
-        assert len(calls) == 3
-        assert not any("no_caller" in p for p in calls)
-        assert not any("unknown_ext(" in p for p in calls)
-        assert not any("函数名：main" in p for p in calls)
+        # son_a once, each son_b variant once, the entrance once; the
+        # uncalled function and the external son are never paid for
+        assert len(calls) == 4
+        assert not any("函数名：untouched" in p for p in calls)
+        assert not any("函数名：unknown_ext" in p for p in calls)
         by_name = {(r["name"], tuple(r["guards"])): r for r in out}
         assert by_name[("son_a", ())]["ai_desc"] == "描述"
         assert by_name[("son_b", ("PLAT_A",))]["ai_desc"] == "描述"
         assert by_name[("son_b", ("PLAT_B",))]["ai_desc"] == "描述"
+        assert by_name[("main", ())]["ai_desc"] == "描述"
         assert "ai_desc" not in by_name[("untouched", ())]
-        assert "ai_desc" not in by_name[("main", ())]
+        # the stance follows the role: a son is described from the caller's
+        # perspective, a father as the entry function it is
+        son_prompt = next(p for p in calls if "函数名：son_a" in p)
+        father_prompt = next(p for p in calls if "函数名：main" in p)
+        assert "调用方" in son_prompt
+        assert "入口函数" in father_prompt
+
+    def test_a_son_father_is_described_once_from_the_caller_side(
+            self, tmp_path, monkeypatch):
+        from archdesign.callsites import run_callsites
+        from archdesign.enrich import run_enrich
+        from archdesign.extract import run_extract
+        (tmp_path / "main.c").write_text(
+            "void son(void) { work(); }\nvoid work(void) {}\n"
+            "void main(void) { son(); }\n", encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["main", "son"],
+                              "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["main", "son"], records,
+                                cache, "s1")
+        calls = []
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: calls.append(p) or "描述")
+        out = run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        # son is both a listed father and main's son: one call, son stance
+        son_prompts = [p for p in calls if "函数名：son" in p]
+        assert len(son_prompts) == 1
+        assert "调用方" in son_prompts[0]
+        assert next(r for r in out if r["name"] == "son")["ai_desc"] == "描述"
 
     def test_existing_descriptions_are_never_re_described(
             self, tmp_path, monkeypatch):
@@ -1159,16 +1300,16 @@ class TestStage3Enrich:
         with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
             out, calls, _cache = self._enrich(
                 tmp_path, monkeypatch, response=AI_FAILED)
-        assert len(calls) == 3
+        assert len(calls) == 4
         assert all("ai_desc" not in r for r in out)
         # every failure speaks at INFO: the name and file
         failures = [r.getMessage() for r in caplog.records
                     if "ai call failed" in r.getMessage()]
-        assert len(failures) == 3
+        assert len(failures) == 4
         assert any("son_a in" in m for m in failures)
         summary = [r.getMessage() for r in caplog.records
-                   if "described 0/3" in r.getMessage()]
-        assert summary and "3 will retry next run" in summary[0]
+                   if "described 0/4" in r.getMessage()]
+        assert summary and "4 will retry next run" in summary[0]
 
     def test_summary_counts_only_real_failures(self, tmp_path, monkeypatch,
                                                caplog):
@@ -1182,9 +1323,9 @@ class TestStage3Enrich:
         with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
             run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
         summaries = [r.getMessage() for r in caplog.records
-                     if "son records" in r.getMessage()
+                     if "function records" in r.getMessage()
                      and "interrupted" not in r.getMessage()]
-        assert any("described 1/3 son records — 2 will retry next run"
+        assert any("described 1/4 function records — 3 will retry next run"
                    in m for m in summaries)
         # the described son is never named as a failure
         assert not [r for r in caplog.records
@@ -1233,8 +1374,9 @@ class TestStage3Enrich:
         monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
                             lambda p: calls.append(p) or "描述")
         run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
-        assert "pad0();" in calls[0]
-        assert "tail_marker" not in calls[0]
+        fat_prompt = next(p for p in calls if "函数名：fat" in p)
+        assert "pad0();" in fat_prompt
+        assert "tail_marker" not in fat_prompt
 
     def test_responses_persist_as_they_land(self, tmp_path, monkeypatch):
         from archdesign.enrich import run_enrich
@@ -1282,6 +1424,138 @@ class TestStage3Enrich:
         out, _calls, cache = self._enrich(tmp_path, monkeypatch)
         with open(_cache_file(cache), encoding="utf-8") as fh:
             assert json.load(fh)["functions"] == out
+
+
+class TestStage3InputDescriptions:
+    """Per-input ``ai_desc`` for configured fathers: one call per
+    undescribed input entry, never for a son's inputs, raw-tree body."""
+
+    SRC = (
+        "int g_state;\n"
+        "void helper(int y) { (void)y; }\n"
+        "void entry(int x) { g_state = x; helper(x); }\n"
+        "void main(void) { entry(1); }\n"
+    )
+
+    def _prepare(self, tmp_path):
+        from archdesign.callsites import run_callsites
+        from archdesign.extract import run_extract
+        (tmp_path / "main.c").write_text(self.SRC, encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["entry"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["entry"], records, cache, "s1")
+        return records, fathers, cache
+
+    def _enrich(self, tmp_path, monkeypatch, response="描述", ai="on"):
+        from archdesign.enrich import run_enrich
+        calls = []
+
+        def fake(prompt):
+            calls.append(prompt)
+            return response(prompt) if callable(response) else response
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config", fake)
+        records, fathers, cache = self._prepare(tmp_path)
+        out = run_enrich(records, fathers, str(tmp_path), cache, ai, "s1")
+        return out, calls, cache
+
+    def test_father_inputs_get_described_sons_do_not(
+            self, tmp_path, monkeypatch, caplog):
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        # summaries: helper (son) + entry (father); inputs: entry's x, g_state
+        assert len(calls) == 4
+        input_prompts = [p for p in calls if "待描述的输入" in p]
+        assert len(input_prompts) == 2
+        assert any("名称：x" in p for p in input_prompts)
+        assert any("名称：g_state" in p for p in input_prompts)
+        # a son's inputs are never described, and main is neither son nor father
+        assert not any("名称：y" in p for p in input_prompts)
+        assert not any("函数名：main" in p for p in calls)
+        by_name = {r["name"]: r for r in out}
+        assert by_name["entry"]["ai_desc"] == "描述"
+        entry_inputs = {i["name"]: i for i in by_name["entry"]["inputs"]}
+        assert entry_inputs["x"]["ai_desc"] == "描述"
+        assert entry_inputs["g_state"]["ai_desc"] == "描述"
+        assert "ai_desc" not in by_name["helper"]["inputs"][0]
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("described 2/2 function records" in m for m in messages)
+        assert any("described 2/2 input descriptions" in m for m in messages)
+
+    def test_input_prompt_asks_in_chinese_with_the_raw_body(
+            self, tmp_path, monkeypatch):
+        _out, calls, _cache = self._enrich(tmp_path, monkeypatch)
+        input_prompts = [p for p in calls if "待描述的输入" in p]
+        assert all("不超过20个字" in p for p in input_prompts)
+        # raw spacing proves the body came from the raw tree, not the cache
+        assert all("g_state = x;" in p for p in input_prompts)
+
+    def test_input_failure_leaves_only_that_field_absent(
+            self, tmp_path, monkeypatch, caplog):
+        from archdesign.enrich import run_enrich
+        from shared.ai import AI_FAILED
+
+        def fail_inputs(prompt):
+            return AI_FAILED if "待描述的输入" in prompt else "摘要"
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            fail_inputs)
+        records, fathers, cache = self._prepare(tmp_path)
+        with caplog.at_level(logging.INFO, logger="archdesign.enrich"):
+            run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        by_name = {r["name"]: r for r in records}
+        assert by_name["entry"]["ai_desc"] == "摘要"
+        assert all("ai_desc" not in i for i in by_name["entry"]["inputs"])
+        messages = [r.getMessage() for r in caplog.records]
+        assert any("entry input x in" in m for m in messages)
+        assert any("described 0/2 input descriptions — 2 will retry next run"
+                   in m for m in messages)
+
+    def test_existing_input_descriptions_are_never_re_described(
+            self, tmp_path, monkeypatch):
+        from archdesign.enrich import run_enrich
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: "新")
+        records, fathers, cache = self._prepare(tmp_path)
+        entry = next(r for r in records if r["name"] == "entry")
+        next(i for i in entry["inputs"] if i["name"] == "x")["ai_desc"] = "已有"
+        out = run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        entry = next(r for r in out if r["name"] == "entry")
+        by_name = {i["name"]: i for i in entry["inputs"]}
+        assert by_name["x"]["ai_desc"] == "已有"
+        assert by_name["g_state"]["ai_desc"] == "新"
+
+    def test_body_change_repays_only_that_fathers_fields(
+            self, tmp_path, monkeypatch):
+        from archdesign.callsites import run_callsites
+        from archdesign.enrich import run_enrich
+        from archdesign.extract import run_extract
+        src = tmp_path / "main.c"
+        src.write_text(self.SRC, encoding="utf-8")
+        cache = str(tmp_path / "adc")
+        records = run_extract(str(tmp_path), cache, ["entry"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["entry"], records, cache, "s1")
+        calls = []
+        monkeypatch.setattr("archdesign.enrich.call_ai_from_config",
+                            lambda p: calls.append(p) or "描述")
+        run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        assert len(calls) == 4
+
+        # edit only entry's body; helper is untouched
+        src.write_text(self.SRC.replace("g_state = x;", "g_state = x + 1;"),
+                       encoding="utf-8")
+        records = run_extract(str(tmp_path), cache, ["entry"], "cfg.toml", "s1")
+        fathers = run_callsites(str(tmp_path), ["entry"], records, cache, "s1")
+        helper = next(r for r in records if r["name"] == "helper")
+        assert helper["ai_desc"] == "描述"
+        entry = next(r for r in records if r["name"] == "entry")
+        assert "ai_desc" not in entry
+        # every input description dies with the body, even though the
+        # signature is untouched
+        assert all("ai_desc" not in i for i in entry["inputs"])
+
+        calls.clear()
+        run_enrich(records, fathers, str(tmp_path), cache, "on", "s1")
+        assert len(calls) == 3   # entry's summary plus its two inputs
+        assert not any("函数名：helper" in p for p in calls)
 
 
 class TestFreshnessGate:
