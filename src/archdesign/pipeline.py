@@ -16,9 +16,9 @@ graft carries ``ai_desc`` across that rewrite on body-text equality, so
 a code edit re-pays the AI only for bodies that actually changed.
 
 Stage 4 (docgen) receives the live ``records`` and ``fathers`` and writes
-one markdown file per configured module. Only markdown is implemented so
-far; ``format = "docx"`` raises ``NotImplementedError``, which cli turns
-into a friendly failure.
+one document per configured module in the configured format — ``markdown``
+or ``docx``, dispatched through the generator registry. Any other format
+raises ``NotImplementedError``, which cli turns into a friendly failure.
 """
 
 import hashlib

@@ -5,6 +5,7 @@ import logging
 import os
 
 import pytest
+from docx import Document
 
 import archdesign
 from archdesign.conditions import invalid_items, valid_items
@@ -200,8 +201,8 @@ class TestConfig:
 
 
 class TestStage1Extract:
-    """End-to-end stage 1 through the runner: cache written, then the
-    honest stage-4 stop."""
+    """End-to-end stage 1 through the runner: the cache is written and the
+    pipeline continues through the remaining stages."""
 
     def _run_stage1(self, tmp_path, c_source, entrances='["main"]'):
         (tmp_path / "main.c").write_text(c_source, encoding="utf-8")
@@ -209,8 +210,7 @@ class TestStage1Extract:
             tmp_path,
             'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
             + modules_toml(entrances))
-        with pytest.raises(NotImplementedError, match="stage 4"):
-            archdesign.run(cfg, {})
+        archdesign.run(cfg, {})
         with open(_cache_file(str(tmp_path / "adcache")), encoding="utf-8") as f:
             return json.load(f)
 
@@ -364,8 +364,7 @@ void always(void) { plain_call(); }
         monkeypatch.setattr(archdesign.runner, "get_default_cache_dir",
                             lambda: str(default))
         cfg = write_config(tmp_path, MINIMAL)
-        with pytest.raises(NotImplementedError):
-            archdesign.run(cfg, {})
+        archdesign.run(cfg, {})
         assert _cache_file(str(default))
 
 
@@ -570,8 +569,7 @@ def _stage2(tmp_path, files: dict[str, str],
         tmp_path,
         'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
         + modules_toml(entrances))
-    with pytest.raises(NotImplementedError, match="stage 4"):
-        archdesign.run(cfg, {})
+    archdesign.run(cfg, {})
     with open(_cache_file(str(tmp_path / "adcache"), "fathers"),
               encoding="utf-8") as f:
         return json.load(f)
@@ -1597,8 +1595,7 @@ class TestFreshnessGate:
             + modules_toml(entrances))
 
     def _run(self, cfg):
-        with pytest.raises(NotImplementedError, match="stage 4"):
-            archdesign.run(cfg, {})
+        archdesign.run(cfg, {})
 
     def _load(self, cache_dir, kind="functions"):
         with open(_cache_file(cache_dir, kind), encoding="utf-8") as fh:
@@ -1758,18 +1755,16 @@ class TestInMemoryHandoff:
 
 
 class TestDispatchIntegration:
-    def test_archdesign_runs_analysis_then_fails_friendly(self, tmp_path,
-                                                          captured_phases, capsys):
+    def test_archdesign_runs_analysis_then_writes_docx(
+            self, tmp_path, captured_phases):
         proj, cfg_dir = make_project(tmp_path)
         write_config(cfg_dir, 'type = "archdesign"\n'
                        f'root_dir = {os.path.relpath(str(proj), str(cfg_dir))!r}\n'
                        'cache_dir = "adcache"\n' + modules_toml('["a"]'))
-        with pytest.raises(SystemExit) as exc:
-            dispatch(str(cfg_dir / "swift-doc.toml"))
-        assert exc.value.code == 1
-        captured = capsys.readouterr().err
-        assert "archdesign" in captured
-        assert "not implemented" in captured
+        dispatch(str(cfg_dir / "swift-doc.toml"))
+        # the default format is docx: one module document per module
+        document = Document(str(cfg_dir / "out" / "M.docx"))
+        assert "a" in [p.text for p in document.paragraphs]
         # both analysis caches ran for real; moduledesign phases untouched
         _cache_file(str(cfg_dir / "adcache"), "functions")
         _cache_file(str(cfg_dir / "adcache"), "fathers")
@@ -2196,15 +2191,84 @@ class TestDocgenMarkdown:
         assert ("no function record for entrance"
                 in capsys.readouterr().err)
 
-    def test_docx_is_not_implemented(self, tmp_path):
-        with pytest.raises(NotImplementedError, match="docx"):
+    def test_unknown_format_is_not_implemented(self, tmp_path):
+        with pytest.raises(NotImplementedError, match="pdf"):
             run_docgen([], [], [{"name": "M", "entrances": []}],
-                       str(tmp_path), str(tmp_path / "docs"), "docx")
+                       str(tmp_path), str(tmp_path / "docs"), "pdf")
         assert not (tmp_path / "docs").exists()
 
 
+class TestDocgenDocx:
+    """Stage 4 docx: the markdown model in Word — same headings and clauses,
+    a real bulleted list in each class cell."""
+
+    def _run(self, tmp_path, records, fathers, modules=None):
+        out = tmp_path / "docs"
+        paths = run_docgen(
+            records, fathers,
+            modules or [{"name": "M", "entrances": ["entry"]}],
+            str(tmp_path), str(out), "docx")
+        return out, paths
+
+    @staticmethod
+    def _document(out, name="M.docx"):
+        return Document(str(out / name))
+
+    @staticmethod
+    def _rows(document):
+        return [[cell.text for cell in row.cells]
+                for row in document.tables[0].rows]
+
+    def test_section_layout_and_sons_table(self, tmp_path):
+        records = [
+            _record("entry",
+                    inputs=[_input("flag", "in out", "Global variable"),
+                            _input("x", "in", ai_desc="输入量")],
+                    ai_desc="入口处理"),
+            _record("son", ai_desc="子功能"),
+        ]
+        fathers = [_father("entry", sites=[_site("son")],
+                           callers=["caller_a", "caller_b"])]
+        out, paths = self._run(tmp_path, records, fathers)
+        assert paths == [str(out / "M.docx")]
+        document = self._document(out)
+        paragraphs = [p.text for p in document.paragraphs]
+        assert paragraphs.index("M") < paragraphs.index("entry")
+        assert ("入口处理。函数：void entry(void)"
+                "该函数由 caller_a、caller_b 调用，无返回值。") in paragraphs
+        assert "输入参数" in paragraphs
+        assert "x（in）：输入量" in paragraphs
+        assert self._rows(document) == [
+            ["函数名称", "描述", "有效等价类", "无效等价类"],
+            ["son", "子功能", "• 任何条件均成立", "• 无"],
+        ]
+
+    def test_multi_variant_father_uses_heading_3(self, tmp_path):
+        records = [
+            _record("entry", guards=["PLATFORM_EVC"], ai_desc="EVC入口"),
+            _record("entry", guards=["PLATFORM_CVC_300C"],
+                    ai_desc="300C入口"),
+        ]
+        fathers = [_father("entry")]
+        out, _paths = self._run(tmp_path, records, fathers)
+        paragraphs = [p.text for p in self._document(out).paragraphs]
+        assert paragraphs.index("entry") < paragraphs.index("PLATFORM_EVC")
+        assert "PLATFORM_CVC_300C" in paragraphs
+        assert any(p.startswith("EVC入口。函数：") for p in paragraphs)
+        assert any(p.startswith("300C入口。函数：") for p in paragraphs)
+
+    def test_module_filename_is_sanitized(self, tmp_path):
+        records = [_record("entry")]
+        fathers = [_father("entry")]
+        out, paths = self._run(
+            tmp_path, records, fathers,
+            modules=[{"name": "A/B C:D", "entrances": ["entry"]}])
+        assert paths == [str(out / "A_B_C_D.docx")]
+        assert (out / "A_B_C_D.docx").is_file()
+
+
 class TestDocgenPipeline:
-    """Stage 4 through the real pipeline: markdown writes, docx fails."""
+    """Stage 4 through the real pipeline: markdown and docx both write."""
 
     def test_markdown_run_writes_one_file_per_module(self, tmp_path):
         (tmp_path / "main.c").write_text(
@@ -2223,13 +2287,20 @@ class TestDocgenPipeline:
                 "该函数无工程内调用者，无返回值。无输入。") in text
         assert "| son | no description |" in text
 
-    def test_docx_run_fails_before_writing(self, tmp_path):
-        (tmp_path / "main.c").write_text("void main(void) {}\n",
-                                         encoding="utf-8")
+    def test_docx_run_writes_one_file_per_module(self, tmp_path):
+        (tmp_path / "main.c").write_text(
+            "int son(void) { return 1; }\n"
+            "void main(void) { (void)son(); }\n",
+            encoding="utf-8")
         cfg = write_config(
             tmp_path,
             'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
             + ONE_MODULE)
-        with pytest.raises(NotImplementedError, match="docx"):
-            archdesign.run(cfg, {})
-        assert not (tmp_path / "out").exists()
+        archdesign.run(cfg, {})
+        document = Document(str(tmp_path / "out" / "M.docx"))
+        paragraphs = [p.text for p in document.paragraphs]
+        assert "M" in paragraphs and "main" in paragraphs
+        assert any("void main(void)" in p for p in paragraphs)
+        rows = [[cell.text for cell in row.cells]
+                for row in document.tables[0].rows]
+        assert rows[1][0] == "son"

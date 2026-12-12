@@ -1,12 +1,12 @@
 # archdesign Pipeline Design
 
-Status: **stages 1-4 implemented for markdown, behind a freshness gate** —
-record-guard extraction with the description graft and the entrance gate,
-call-site analysis with guards and runtime arms, AI enrichment of son and
-father records plus every father's input entries, and docgen writing one
-markdown file per module (`format = "docx"` still raises
-`NotImplementedError`); unchanged code and entrances make stages 1-2 hand
-their caches to stage 3 instead of running.
+Status: **stages 1-4 implemented for markdown and docx, behind a freshness
+gate** — record-guard extraction with the description graft and the
+entrance gate, call-site analysis with guards and runtime arms, AI
+enrichment of son and father records plus every father's input entries,
+and docgen writing one document per module in the configured format;
+unchanged code and entrances make stages 1-2 hand their caches to stage 3
+instead of running.
 Sample config: `examples/ad-example-ato/archdesign.toml`.
 Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
@@ -351,11 +351,13 @@ type dispatch. AI-free, recomputed every run.
 ### Stage 4 — Docgen
 
 `docgen.py` joins the live `records` and `fathers` into a module model;
-`generators/markdown.py` renders it. Only `format = "markdown"` is
-implemented — `format = "docx"` raises `NotImplementedError`, which cli
-turns into a friendly failure.
+the `generators/` registry dispatches on `format` — `markdown.py` and
+`docx.py` each export `EXTENSION` and `render_module(doc) -> bytes`, and
+docgen writes those bytes. An unknown format raises
+`NotImplementedError`, which cli turns into a friendly failure.
 
-**Files.** One `.md` per `[[modules]]` table in `output_folder` (resolved
+**Files.** One `.md` or `.docx` per `[[modules]]` table, matching the
+configured format, in `output_folder` (resolved
 against the config file's directory, created on demand). The filename is
 the module name with illegal Windows filename characters and whitespace
 replaced by `_`; two names sanitizing to the same file abort the run
@@ -388,8 +390,9 @@ sites are per father, not per variant.
 
 - The two class cells are produced by `conditions.py` while the son row
   is built; the renderer prints each returned piece as its own `•`
-  bullet, `<br>`-separated (a markdown table cell cannot hold a real
-  list). A condition is a conjunction of independently translated
+  bullet — `<br>`-separated in markdown (a markdown table cell cannot
+  hold a real list), one paragraph per bullet in the docx table. A
+  condition is a conjunction of independently translated
   pieces, each giving a `(positive, negative)` pair — one bullet per
   piece: 有效 bullets are all required, 无效 bullets are alternatives
   (any one invalidates, the De Morgan negation of that conjunction).
@@ -515,8 +518,8 @@ archdesign/
                   # Chinese with De Morgan negation; case/default ->
                   # selector equalities; else raw JSON / empty)
   docgen.py       # stage 4: join records+fathers into the module model,
-                  # one markdown file per module (format dispatch)
-  generators/     # markdown.py renderer; docx arrives later
+                  # one document per module (format dispatch, byte writes)
+  generators/     # markdown.py · docx.py renderers, EXTENSION + bytes each
 ```
 
 ### Shared layer

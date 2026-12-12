@@ -1,4 +1,4 @@
-"""archdesign markdown renderer: one module document -> text.
+"""archdesign markdown renderer: one module model -> UTF-8 markdown bytes.
 
 Presentation only. ``docgen.py`` has already joined both caches into the
 module model — fathers in config order, every guard-variant block, and the
@@ -17,6 +17,8 @@ markdown table cell cannot hold a real list; docgen never interprets an
 arm. An absent description renders as the literal
 ``no description``; an absent ``declaration`` as ``（声明不可用）``.
 """
+
+EXTENSION = ".md"
 
 _DECLARATION_UNAVAILABLE = "（声明不可用）"
 _END_PUNCT = "。！？.!?"
@@ -96,8 +98,8 @@ def _render_sons(sons: list[dict], lines: list[str]) -> None:
     lines.append("")
 
 
-def render_module(doc: dict) -> str:
-    """Render one module model (``docgen._module_document``) as markdown."""
+def render_module(doc: dict) -> bytes:
+    """Render one module model (``docgen._module_document``) as UTF-8 bytes."""
     lines: list[str] = [f"# {doc['name']}", ""]
     for father in doc["fathers"]:
         lines.extend([f"## {father['name']}", ""])
@@ -107,4 +109,4 @@ def render_module(doc: dict) -> str:
                 lines.extend([f"### {_guards_label(variant['guards'])}", ""])
             _render_variant(father, variant, lines)
         _render_sons(father["sons"], lines)
-    return "\n".join(lines).rstrip("\n") + "\n"
+    return ("\n".join(lines).rstrip("\n") + "\n").encode("utf-8")

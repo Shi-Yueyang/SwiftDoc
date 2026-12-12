@@ -1,8 +1,9 @@
-"""archdesign stage 4: docgen → one markdown file per configured module.
+"""archdesign stage 4: docgen → one document per configured module.
 
-Data joining only; the text itself is the generator's job
-(``generators/markdown.py``). The two caches arrive as the live lists of
-the same run (the data-flow rule — no reload), and docgen joins them:
+Data joining only; the bytes themselves are the generator's job (the
+``generators/`` registry: ``markdown.py`` and ``docx.py``). The two caches
+arrive as the live lists of the same run (the data-flow rule — no reload),
+and docgen joins them:
 
 - a father's function record(s) by ``(name, file)``; every guard-variant
   body is one block inside the section — a ``###`` sub-heading only when
@@ -23,10 +24,12 @@ time (stage 2 keeps one row per textual call occurrence by design).
 
 Presentation rules the cache cannot supply:
 
-- ``format = "markdown"`` is the only implemented generator; ``docx``
-  raises ``NotImplementedError``, which cli turns into a friendly failure.
-- One ``{module name}.md`` per module in ``output_folder`` (created on
-  demand). Illegal Windows filename characters and whitespace become
+- The generator registry (``generators/__init__.py``) owns format dispatch:
+  ``markdown`` and ``docx`` each export ``EXTENSION`` and
+  ``render_module(doc) -> bytes``. An unknown format raises
+  ``NotImplementedError``, which cli turns into a friendly failure.
+- One ``{module name}{extension}`` per module in ``output_folder`` (created
+  on demand). Illegal Windows filename characters and whitespace become
   ``_``; two module names sanitizing to the same file fail the run
   *before* anything is written — no partial documents.
 - The 有效等价类 / 无效等价类 cells come from ``conditions.py`` while the
@@ -46,12 +49,11 @@ import os
 import re
 
 from archdesign.conditions import invalid_items, valid_items
-from archdesign.generators.markdown import render_module
+from archdesign.generators import get_generator
 from shared.utils import fail, iter_progress
 
 logger = logging.getLogger(__name__)
 
-_SUPPORTED_FORMATS = ("markdown",)
 _PLACEHOLDER = "no description"
 # Windows forbids these in filenames. Names are display text, so sanitize
 # rather than reject; a post-sanitize collision still fails the run.
@@ -206,13 +208,13 @@ def _module_document(module: dict, fathers_by_name: dict[str, dict],
     return {"name": module["name"], "fathers": fathers}
 
 
-def _filename(module_name: str) -> str:
-    """One module's markdown filename, sanitized for Windows."""
+def _filename(module_name: str, extension: str) -> str:
+    """One module's filename, sanitized for Windows."""
     name = "".join(
         "_" if (ch in _ILLEGAL_FILENAME_CHARS or ord(ch) < 32) else ch
         for ch in module_name)
     name = re.sub(r"\s+", "_", name).strip(" .")
-    return f"{name or 'module'}.md"
+    return f"{name or 'module'}{extension}"
 
 
 def run_docgen(records: list[dict], fathers: list[dict], modules: list[dict],
@@ -225,10 +227,7 @@ def run_docgen(records: list[dict], fathers: list[dict], modules: list[dict],
     freshness-gate hit hands in the cached lists unchanged; entrances
     validated on that path, so every father here has its record.
     """
-    if doc_format not in _SUPPORTED_FORMATS:
-        raise NotImplementedError(
-            f"archdesign stage 4 (docgen): format '{doc_format}' is not "
-            'implemented yet — set format = "markdown" in the config')
+    generator = get_generator(doc_format)
 
     index = _records_by_pair(records)
     fathers_by_name = {father["name"]: father for father in fathers}
@@ -237,7 +236,7 @@ def run_docgen(records: list[dict], fathers: list[dict], modules: list[dict],
     jobs: list[tuple[dict, str]] = []
     claimed: dict[str, str] = {}
     for module in modules:
-        filename = _filename(module["name"])
+        filename = _filename(module["name"], generator.EXTENSION)
         key = os.path.normcase(filename)
         if key in claimed:
             fail(f"archdesign docgen: module names {claimed[key]!r} and "
@@ -245,19 +244,19 @@ def run_docgen(records: list[dict], fathers: list[dict], modules: list[dict],
         claimed[key] = module["name"]
         jobs.append((module, filename))
 
-    rendered: list[tuple[str, str]] = []
+    rendered: list[tuple[str, bytes]] = []
     for _idx, _total, (module, filename) in iter_progress(
             jobs, "Generating docs"):
         doc = _module_document(module, fathers_by_name, index, multi_files,
                                root_dir)
-        rendered.append((filename, render_module(doc)))
+        rendered.append((filename, generator.render_module(doc)))
 
     os.makedirs(output_folder, exist_ok=True)
     paths: list[str] = []
-    for filename, text in rendered:
+    for filename, data in rendered:
         path = os.path.join(output_folder, filename)
-        with open(path, "w", encoding="utf-8", newline="\n") as fh:
-            fh.write(text)
+        with open(path, "wb") as fh:
+            fh.write(data)
         logger.info("archdesign: wrote %s", path)
         paths.append(path)
     return paths
