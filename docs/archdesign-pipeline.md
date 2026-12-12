@@ -1,12 +1,12 @@
 # archdesign Pipeline Design
 
-Status: **stages 1-3 implemented, behind a freshness gate** — record-guard
-extraction with the description graft and the entrance gate, call-site
-analysis with guards and runtime arms, and AI enrichment of son and father
-records plus every father's input entries;
-unchanged code and entrances make stages 1-2 hand their caches to stage 3
-instead of running; `pipeline.run()` raises `NotImplementedError` for
-stage 4 (docgen).
+Status: **stages 1-4 implemented for markdown, behind a freshness gate** —
+record-guard extraction with the description graft and the entrance gate,
+call-site analysis with guards and runtime arms, AI enrichment of son and
+father records plus every father's input entries, and docgen writing one
+markdown file per module (`format = "docx"` still raises
+`NotImplementedError`); unchanged code and entrances make stages 1-2 hand
+their caches to stage 3 instead of running.
 Sample config: `examples/ad-example-ato/archdesign.toml`.
 Cache file shapes: [archdesign-cache-example.md](archdesign-cache-example.md).
 
@@ -135,6 +135,14 @@ cross-file duplicate sons — log at debug level: they are expected shapes.
 Two variant bodies of one entrance in one file resolve to that one file —
 they are not entrance ambiguity.
 
+That same pairing also captures each definition's **`declaration`**: the raw
+source from the node's first byte up to the body's opening `{`, whitespace
+trimmed and line endings normalized — storage class, return type, pointer
+stars, and the parameter list exactly as written. It is structure, not AI:
+regenerated on every extraction, no graft. The document shows the real
+declaration instead of reconstructing one from `return_type` + `inputs`; an
+unpairable record (the warning path below) simply carries none.
+
 The rewrite is read-modify-write: extraction grafts every old description
 onto its successor in the fresh list — identity `(name, file, guards)`
 first, then equal `normalized_body` within one `(name, file)` for drifted
@@ -246,7 +254,7 @@ What contributes:
 | `if` | its test text in the then-arm rows, `!(text)` in the else-arm rows; nothing for a call in the test itself |
 | `while` / `for` / `do` | its header `text` — on every call in the statement: body, test, or `for` clause alike |
 | `switch` | nothing of its own; its selector rides on the `case` entries |
-| `case` | its label(s) as `arm`; `default` carries the negation of every label in the switch body |
+| `case` | its label(s) as `arm`; `default` carries every case label in the switch body, positive — `kind` says which |
 
 - **Containment, not reachability**: a row gets the arms of the constructs
   that enclose it, nothing else. No backward scans — early-`return` gates,
@@ -280,11 +288,13 @@ What contributes:
 - **Switch**: the selector rides on the case entry; the `switch` node alone
   contributes nothing, and `case_statement` sits directly on the ancestor
   path. `arm` lists the labels attached to the reached body — a label-only
-  `case` directly above stacks onto the same entry. `default` lists the
-  negation of every label in the switch body — `#ifdef`-guarded labels
-  included; the sweep is lexical and consults nothing else. **Fallthrough
-  across code-bearing cases is not scanned**: such a row under-states,
-  never mis-states.
+  `case` directly above stacks onto the same entry. A `default` stores
+  every case label in the switch body as `kind: "default"` with the same
+  positive label list — `#ifdef`-guarded labels included; the sweep is
+  lexical and consults nothing else. The kind is the only difference: a
+  `case` is a set of alternatives, a `default` the complement of that set,
+  and docgen makes the distinction. **Fallthrough across code-bearing
+  cases is not scanned**: such a row under-states, never mis-states.
 - Guards and arms are independent lists, each outermost first; guards
   render outermost (compile-time before runtime).
 
@@ -340,7 +350,90 @@ type dispatch. AI-free, recomputed every run.
 
 ### Stage 4 — Docgen
 
-still designing ...
+`docgen.py` joins the live `records` and `fathers` into a module model;
+`generators/markdown.py` renders it. Only `format = "markdown"` is
+implemented — `format = "docx"` raises `NotImplementedError`, which cli
+turns into a friendly failure.
+
+**Files.** One `.md` per `[[modules]]` table in `output_folder` (resolved
+against the config file's directory, created on demand). The filename is
+the module name with illegal Windows filename characters and whitespace
+replaced by `_`; two names sanitizing to the same file abort the run
+**before anything is written**, and the whole document set is rendered
+before the first write — no partial output.
+
+**Section shape** (fathers in config order, entrances within a module in
+config order):
+
+- `# {module name}`, then `## {father name}`.
+- One plain-text header line, no code fence or backticks:
+  `{ai_desc}。函数：{declaration}{该函数由 A、B 调用|该函数无工程内调用者}，{返回 int|无返回值}。`
+  `ai_desc` is the literal `no description` when absent; the
+  `declaration` is the cached text with runs of whitespace collapsed to
+  one space (`（声明不可用）` when absent); when there are no inputs the
+  line continues with `无输入。`.
+- When inputs exist, `输入参数` bullets follow
+  (`- name（direction）：desc`). Inputs are sorted by name: the parser
+  emits globals from a set union, so the raw order shifts between
+  processes and would churn regenerated documents.
+- The sons table below it.
+
+**Variant bodies.** A father with several `#ifdef`-variant records
+renders one block per variant under `### {guards joined with &&}`
+(`无条件` for `[]`), each with its own description, declaration, return
+type and inputs; the sons table is shared and appears once, since call
+sites are per father, not per variant.
+
+**Sons table.** `| 函数名称 | 描述 | 有效等价类 | 无效等价类 |`.
+
+- The two class cells are produced by `conditions.py` while the son row
+  is built; the renderer prints each returned piece as its own `•`
+  bullet, `<br>`-separated (a markdown table cell cannot hold a real
+  list). A condition is a conjunction of independently translated
+  pieces, each giving a `(positive, negative)` pair — one bullet per
+  piece: 有效 bullets are all required, 无效 bullets are alternatives
+  (any one invalidates, the De Morgan negation of that conjunction).
+  An ungated call — `guards` and `arms` both empty — is 任何条件均成立 /
+  无. A bare-identifier guard (or `!identifier`) reads 定义了A / 未定义A;
+  `#ifdef A` and `#if A` are indistinguishable in the cache, so both read
+  定义了A. An `if` arm is parsed with the shared C parser and its
+  operators mapped to Chinese — `==` 等于, `!=` 不等于, `>` 大于,
+  `>=` 大于等于, `<` 小于, `<=` 小于等于, `&&` 且, `||` 或 — leaving
+  operands verbatim and preserving parentheses; the negative side swaps
+  the comparison or applies De Morgan, so an else arm stored as
+  `!(A == B)` reads 不等于 on the valid side and 等于 on the invalid one.
+  A `case` arm reads every label as `{selector} 等于 {label}` — the
+  labels are alternatives (positive side 或, negative side 且). A
+  `default` is the complement of the switch body's labels (positive
+  side 且, negative side 或); a switch with no case labels contributes
+  nothing. A non-identifier guard (comparison, `defined()`, compound
+  text) is copied **verbatim** — its old 定义了A shorthand does not
+  apply — with the mechanical `!(…)` wrapper as the invalid bullet; no
+  interpretation, no cache change. A `loop` arm translates **only** its
+  condition, with the `if` renderer: a `for`'s initializer and update
+  never gate entry, and a `do`'s trailing `while` arrives in the same
+  header form. An empty condition (`for (;;)`) or a literal-true one
+  (`while (1)`) gates nothing and contributes no bullet. Rows with an
+  unparseable `if`/loop expression or an unusable switch label (a GNU
+  `...` range) fall back to the raw condition JSON (with 无效等价类
+  empty) — all or nothing; docgen never interprets an arm.
+- Exact duplicate rows (same son, file, condition) collapse; source
+  order stands.
+- The description is the `(son, file)` record's `ai_desc` (placeholder
+  when absent); an external son (`file: null`) has no record and always
+  shows the placeholder. A same-file son with several guard-variant
+  records lists each description under its definition guards — one
+  call-site row covers all variants.
+- A son defined in several TUs keeps stage 2's one row per file; its
+  name carries the file (basename, or the path relative to `root_dir`
+  when two candidates share a basename) so the rows stay
+  distinguishable.
+- A son that is itself a father renders as a plain name — no link.
+- A father with no sons renders `（无）` instead of an empty table.
+
+**Strict data.** A father or in-tree son without a function record means
+the two caches disagree: `fail()` — a corrupt cache is loud, never a
+degraded document.
 
 ## Cache shapes
 
@@ -361,7 +454,7 @@ AI-free, so `fathers.json` rewrites on every gate miss.
 
 | File | Contents | Lifetime |
 |---|---|---|
-| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc` fields, written only by enrich: one on the record, present only when it describes the record's current body, and one on each **input entry of a configured father**, present only when it describes that input's current identity tuple. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (all `ai_desc` fields carried by the stage-1 body+identity rule); on a hit the file is loaded and enrich rewrites it after each AI response |
+| `…_archdesign_functions.json` | one record per `(name, file, guards)`: name, file, `declaration` (the raw definition text up to the body's opening `{` — storage class, return type, parameters verbatim; absent when the body could not be paired), signature, `normalized_body`, definition `guards` (the chain enclosing that variant body; `[]` = unconditional) — the structure fields extraction writes — plus `ai_desc` fields, written only by enrich: one on the record, present only when it describes the record's current body, and one on each **input entry of a configured father**, present only when it describes that input's current identity tuple. No call lists — stage 2's raw walk re-derives call sites with their guards; `called_by` and function-level `conditional_macros` are read by no depth-1 stage. Entrances validate and sons resolve against it | written on every gate miss (all `ai_desc` fields carried by the stage-1 body+identity rule); on a hit the file is loaded and enrich rewrites it after each AI response |
 | `…_archdesign_fathers.json` | one record per configured father, config order; depth-1 `call_sites`, one row per occurrence × resolved candidate file in source order, each `{son, file (multi-TU sons: one row per file; null → defined only outside the tree), condition {guards[], arms[]}}` — both keys on every row, ungated calls hold two empty lists — plus `callers` (unique in-tree caller names, collapsed to a list: the doc cites callers by name); unresolved entrances never reach it — validation aborted the run; headers `version`, `code_stamp`, `entrances` | rewritten on every gate miss (entrance-list edits and code edits both count as misses); reused on hits |
 
 Conventions: the cache stores complete, raw call sites and conditions;
@@ -416,7 +509,14 @@ archdesign/
                   # shared/ai.py calls for records and father inputs
                   # lacking ai_desc (Chinese, <20 chars), rewrites the
                   # functions cache
-  docgen.py       # stage 4 + generators/ (markdown, docx)
+  conditions.py   # stage 4 seam: valid_items / invalid_items (one pair
+                  # per piece; ungated -> 任何条件均成立 / 无; simple
+                  # guards -> 定义了A / 未定义A; if arms -> operator-word
+                  # Chinese with De Morgan negation; case/default ->
+                  # selector equalities; else raw JSON / empty)
+  docgen.py       # stage 4: join records+fathers into the module model,
+                  # one markdown file per module (format dispatch)
+  generators/     # markdown.py renderer; docx arrives later
 ```
 
 ### Shared layer

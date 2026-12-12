@@ -7,7 +7,9 @@ import os
 import pytest
 
 import archdesign
+from archdesign.conditions import invalid_items, valid_items
 from archdesign.config import ARCHDESIGN_CONFIG_TEMPLATE, load_toml
+from archdesign.docgen import run_docgen
 from archdesign.entrances import validate_entrances
 from cli import dispatch, main
 from tests.helpers import make_project, write_config
@@ -224,15 +226,33 @@ class TestStage1Extract:
         assert set(by_name) == {"helper", "main"}
         record = by_name["main"]
         assert set(record) == {"name", "file", "return_type", "inputs",
-                               "normalized_body", "guards"}
+                               "normalized_body", "guards", "declaration"}
         assert record["file"].endswith("main.c")
         assert record["guards"] == []
+        assert record["declaration"] == "int main(void)"
         assert "helper" in record["normalized_body"]
         # no line numbers, no hashes, no calls, no called_by,
         # no conditional_macros
         for rec in data["functions"]:
             for inp in rec["inputs"]:
                 assert set(inp) <= {"name", "type", "kind", "direction"}
+
+    def test_declaration_is_the_verbatim_signature(self, tmp_path):
+        data = self._run_stage1(tmp_path, """
+static unsigned long
+collect_data(const char *name, int count)
+{
+    return count;
+}
+void main(void) { collect_data("x", 1); }
+""", entrances='["main"]')
+        by_name = {r["name"]: r for r in data["functions"]}
+        # storage class, return type, and parameters exactly as written,
+        # including the original line break
+        assert by_name["collect_data"]["declaration"] == (
+            "static unsigned long\n"
+            "collect_data(const char *name, int count)")
+        assert by_name["main"]["declaration"] == "void main(void)"
 
     def test_keep_all_unions_macro_branches(self, tmp_path):
         data = self._run_stage1(tmp_path, """
@@ -284,6 +304,8 @@ void boot(void) { b_call(); }
         bodies = {r["normalized_body"] for r in boots}
         assert any("a_call" in b for b in bodies)
         assert any("b_call" in b for b in bodies)
+        # each variant is paired to its own raw definition, declaration too
+        assert all(r["declaration"] == "void boot(void)" for r in boots)
         # duplicates still log — at debug level
         dupes = [r for r in caplog.records
                  if "duplicate definition" in r.getMessage()]
@@ -876,7 +898,7 @@ void main(void)
             {"kind": "loop", "text": "for (i = 0; i < 3; i++)"},
             {"kind": "loop", "text": "while (more())"}]
 
-    def test_switch_labels_stack_and_default_negates_all(self, tmp_path):
+    def test_switch_labels_stack_and_default_lists_all(self, tmp_path):
         data = _stage2(tmp_path, {"main.c": """
 void main(void)
 {
@@ -901,10 +923,10 @@ void main(void)
             {"kind": "case", "switch": "msg_type",
              "arm": ["MSG_NACK", "MSG_ERR"]}]
         assert rows[2]["condition"]["arms"] == [
-            {"kind": "case", "switch": "msg_type",
-             "arm": ["!MSG_ACK", "!MSG_NACK", "!MSG_ERR"]}]
+            {"kind": "default", "switch": "msg_type",
+             "arm": ["MSG_ACK", "MSG_NACK", "MSG_ERR"]}]
 
-    def test_default_negates_guarded_labels_lexically(self, tmp_path):
+    def test_default_lists_guarded_labels_lexically(self, tmp_path):
         data = _stage2(tmp_path, {"main.c": """
 void main(void)
 {
@@ -929,8 +951,8 @@ void main(void)
             "arms": [{"kind": "case", "switch": "s", "arm": ["B"]}]}
         assert rows[2]["condition"] == {
             "guards": [],
-            "arms": [{"kind": "case", "switch": "s",
-                      "arm": ["!A", "!B"]}]}
+            "arms": [{"kind": "default", "switch": "s",
+                      "arm": ["A", "B"]}]}
 
     def test_constructs_nest_outermost_first(self, tmp_path):
         data = _stage2(tmp_path, {"main.c": """
@@ -1772,3 +1794,442 @@ class TestDispatchIntegration:
         main()
         assert len(seen) == 1
         assert seen[0].endswith("swift-doc.toml")
+
+
+# ── stage 4 docgen ───────────────────────────────────────────────────
+
+_UNSET = object()
+
+
+def _record(name, file="f.c", *, guards=None, declaration=_UNSET,
+            return_type="void", inputs=None, ai_desc=None):
+    record = {
+        "name": name,
+        "file": file,
+        "return_type": return_type,
+        "inputs": list(inputs or []),
+        "normalized_body": name,
+        "guards": list(guards or []),
+        "declaration": (f"void {name}(void)" if declaration is _UNSET
+                        else declaration),
+    }
+    if ai_desc is not None:
+        record["ai_desc"] = ai_desc
+    return record
+
+
+def _input(name, direction="in", kind="parameter", ai_desc=None):
+    inp = {"name": name, "type": "int", "kind": kind,
+           "direction": direction}
+    if ai_desc is not None:
+        inp["ai_desc"] = ai_desc
+    return inp
+
+
+def _site(son, file="f.c", guards=None, arms=None):
+    return {"son": son, "file": file,
+            "condition": {"guards": list(guards or []),
+                          "arms": list(arms or [])}}
+
+
+def _father(name, file="f.c", sites=(), callers=()):
+    return {"name": name, "file": file,
+            "call_sites": list(sites), "callers": list(callers)}
+
+
+class TestConditionText:
+    """The 有效等价类/无效等价类 seam: one bullet per condition piece."""
+
+    def test_ungated_condition_is_always_valid(self):
+        condition = {"guards": [], "arms": []}
+        assert valid_items(condition) == ["任何条件均成立"]
+        assert invalid_items(condition) == ["无"]
+
+    def test_single_guard_defines_the_flag(self):
+        condition = {"guards": ["PLATFORM_EVC"], "arms": []}
+        assert valid_items(condition) == ["定义了PLATFORM_EVC"]
+        assert invalid_items(condition) == ["未定义PLATFORM_EVC"]
+
+    def test_negated_guard_flips_the_phrases(self):
+        condition = {"guards": ["!WIN32"], "arms": []}
+        assert valid_items(condition) == ["未定义WIN32"]
+        assert invalid_items(condition) == ["定义了WIN32"]
+
+    def test_each_guard_is_its_own_bullet(self):
+        condition = {"guards": ["PLATFORM_CVC_300C", "!WIN32"], "arms": []}
+        assert valid_items(condition) == [
+            "定义了PLATFORM_CVC_300C", "未定义WIN32"]
+        assert invalid_items(condition) == [
+            "未定义PLATFORM_CVC_300C", "定义了WIN32"]
+
+    def test_complex_guard_is_copied_verbatim(self):
+        condition = {"guards": ["(1U == LRBG_POSITION_PRINT_ENABLE)"],
+                     "arms": []}
+        assert valid_items(condition) == [
+            "(1U == LRBG_POSITION_PRINT_ENABLE)"]
+        assert invalid_items(condition) == [
+            "!((1U == LRBG_POSITION_PRINT_ENABLE))"]
+
+    def test_complex_guard_composes_with_translated_arms(self):
+        condition = {"guards": ["defined(A) && !defined(B)"],
+                     "arms": [{"kind": "if", "text": "ready()"}]}
+        assert valid_items(condition) == [
+            "defined(A) && !defined(B)", "ready()"]
+        assert invalid_items(condition) == [
+            "!(defined(A) && !defined(B))", "非(ready())"]
+
+    def test_comparison_operator_words(self):
+        cases = {
+            "A == B": ("A 等于 B", "A 不等于 B"),
+            "A != B": ("A 不等于 B", "A 等于 B"),
+            "A > B": ("A 大于 B", "A 小于等于 B"),
+            "A >= B": ("A 大于等于 B", "A 小于 B"),
+            "A < B": ("A 小于 B", "A 大于等于 B"),
+            "A <= B": ("A 小于等于 B", "A 大于 B"),
+        }
+        for text, (valid, invalid) in cases.items():
+            condition = {"guards": [],
+                         "arms": [{"kind": "if", "text": text}]}
+            assert valid_items(condition) == [valid]
+            assert invalid_items(condition) == [invalid]
+
+    def test_logical_arm_conjoins_and_negates_by_de_morgan(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if", "text": "A == 1 && B > 2"}]}
+        assert valid_items(condition) == ["A 等于 1 且 B 大于 2"]
+        assert invalid_items(condition) == ["A 不等于 1 或 B 小于等于 2"]
+
+    def test_nested_arms_are_separate_bullets(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if", "text": "A == 1"},
+                              {"kind": "if", "text": "B > C"}]}
+        assert valid_items(condition) == ["A 等于 1", "B 大于 C"]
+        assert invalid_items(condition) == ["A 不等于 1", "B 小于等于 C"]
+
+    def test_guards_and_arms_are_separate_bullets(self):
+        condition = {"guards": ["PLATFORM_CVC_300C"],
+                     "arms": [{"kind": "if", "text": "ready()"}]}
+        assert valid_items(condition) == [
+            "定义了PLATFORM_CVC_300C", "ready()"]
+        assert invalid_items(condition) == [
+            "未定义PLATFORM_CVC_300C", "非(ready())"]
+
+    def test_else_arm_negation_flips_back(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if",
+                               "text": "!(OBS_TRUE == flag)"}]}
+        assert valid_items(condition) == ["OBS_TRUE 不等于 flag"]
+        assert invalid_items(condition) == ["OBS_TRUE 等于 flag"]
+
+    def test_precedence_is_kept_with_parentheses(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if", "text": "A && (B || C)"}]}
+        assert valid_items(condition) == ["A 且 (B 或 C)"]
+        assert invalid_items(condition) == ["非(A) 或 (非(B) 且 非(C))"]
+
+    def test_cast_operands_stay_verbatim(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if",
+                               "text": "(UINT_32)g_cycle <= 1"}]}
+        assert valid_items(condition) == ["(UINT_32)g_cycle 小于等于 1"]
+        assert invalid_items(condition) == ["(UINT_32)g_cycle 大于 1"]
+
+    def test_case_arm_is_an_equality(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "case", "switch": "msg_type",
+                               "arm": ["MSG_ACK"]}]}
+        assert valid_items(condition) == ["msg_type 等于 MSG_ACK"]
+        assert invalid_items(condition) == ["msg_type 不等于 MSG_ACK"]
+
+    def test_stacked_case_labels_are_alternatives(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "case", "switch": "msg_type",
+                               "arm": ["MSG_NACK", "MSG_ERR"]}]}
+        assert valid_items(condition) == [
+            "msg_type 等于 MSG_NACK 或 msg_type 等于 MSG_ERR"]
+        assert invalid_items(condition) == [
+            "msg_type 不等于 MSG_NACK 且 msg_type 不等于 MSG_ERR"]
+
+    def test_default_avoids_every_label(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "default", "switch": "msg_type",
+                               "arm": ["MSG_ACK", "MSG_NACK"]}]}
+        assert valid_items(condition) == [
+            "msg_type 不等于 MSG_ACK 且 msg_type 不等于 MSG_NACK"]
+        assert invalid_items(condition) == [
+            "msg_type 等于 MSG_ACK 或 msg_type 等于 MSG_NACK"]
+
+    def test_default_without_labels_contributes_nothing(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "default", "switch": "x", "arm": []}]}
+        assert valid_items(condition) == ["任何条件均成立"]
+        assert invalid_items(condition) == ["无"]
+
+    def test_switch_arm_composes_with_other_pieces(self):
+        condition = {
+            "guards": ["PLATFORM_CVC_300C"],
+            "arms": [
+                {"kind": "case", "switch": "state", "arm": ["NORMAL"]},
+                {"kind": "if", "text": "ready()"},
+            ],
+        }
+        assert valid_items(condition) == [
+            "定义了PLATFORM_CVC_300C", "state 等于 NORMAL", "ready()"]
+        assert invalid_items(condition) == [
+            "未定义PLATFORM_CVC_300C", "state 不等于 NORMAL", "非(ready())"]
+
+    def test_range_label_falls_back(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "case", "switch": "x",
+                               "arm": ["1 ... 5"]}]}
+        assert valid_items(condition) == [
+            json.dumps(condition, ensure_ascii=False)]
+        assert invalid_items(condition) == []
+
+    def test_while_condition_is_translated(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "loop", "text": "while (i < 100)"}]}
+        assert valid_items(condition) == ["i 小于 100"]
+        assert invalid_items(condition) == ["i 大于等于 100"]
+
+    def test_for_translates_only_the_condition(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "loop",
+                               "text": "for (int i = 0; i < 100; i++)"}]}
+        assert valid_items(condition) == ["i 小于 100"]
+        assert invalid_items(condition) == ["i 大于等于 100"]
+
+    def test_do_while_header_reads_like_a_while(self):
+        # Stage 2 stores a do's trailing header as "while (cond)".
+        condition = {"guards": [],
+                     "arms": [{"kind": "loop", "text": "while (again())"}]}
+        assert valid_items(condition) == ["again()"]
+        assert invalid_items(condition) == ["非(again())"]
+
+    def test_empty_or_true_loop_condition_contributes_nothing(self):
+        for text in ("for (;;)", "for (i = 0; ; i++)", "while (1)"):
+            condition = {"guards": [],
+                         "arms": [{"kind": "loop", "text": text}]}
+            assert valid_items(condition) == ["任何条件均成立"]
+            assert invalid_items(condition) == ["无"]
+
+    def test_loops_are_separate_bullets(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "loop", "text": "while (i < 3)"},
+                              {"kind": "loop", "text": "while (j < 4)"}]}
+        assert valid_items(condition) == ["i 小于 3", "j 小于 4"]
+        assert invalid_items(condition) == ["i 大于等于 3", "j 大于等于 4"]
+
+    def test_unparseable_loop_header_falls_back(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "loop", "text": "while ("}]}
+        assert valid_items(condition) == [
+            json.dumps(condition, ensure_ascii=False)]
+        assert invalid_items(condition) == []
+
+    def test_unparseable_arm_falls_back(self):
+        condition = {"guards": [],
+                     "arms": [{"kind": "if", "text": "A =="}]}
+        assert valid_items(condition) == [
+            json.dumps(condition, ensure_ascii=False)]
+        assert invalid_items(condition) == []
+
+
+class TestDocgenMarkdown:
+    """Stage 4 on synthetic cache data: section clauses, joins, placeholders,
+    and the two-class sons table."""
+
+    def _run(self, tmp_path, records, fathers, modules=None, fmt="markdown"):
+        out = tmp_path / "docs"
+        paths = run_docgen(
+            records, fathers,
+            modules or [{"name": "M", "entrances": ["entry"]}],
+            str(tmp_path), str(out), fmt)
+        return out, paths
+
+    def _text(self, out, name="M.md"):
+        return (out / name).read_text(encoding="utf-8")
+
+    def test_section_layout_and_raw_condition(self, tmp_path):
+        records = [
+            _record("entry",
+                    inputs=[_input("flag", "in out", "Global variable"),
+                            _input("x", "in", ai_desc="输入量")],
+                    ai_desc="入口处理"),
+            _record("son", return_type="int", ai_desc="子功能"),
+        ]
+        fathers = [_father("entry", sites=[_site("son")],
+                           callers=["caller_a", "caller_b"])]
+        out, paths = self._run(tmp_path, records, fathers)
+        assert paths == [str(out / "M.md")]
+        text = self._text(out)
+        assert text.startswith("# M\n\n## entry\n\n")
+        assert ("入口处理。函数：void entry(void)"
+                "该函数由 caller_a、caller_b 调用，无返回值。") in text
+        assert ("输入参数\n- flag（in out）：no description\n"
+                "- x（in）：输入量") in text
+        assert "| 函数名称 | 描述 | 有效等价类 | 无效等价类 |" in text
+        assert "| son | 子功能 | • 任何条件均成立 | • 无 |" in text
+        assert "###" not in text
+
+    def test_if_arm_renders_translated_classes(self, tmp_path):
+        records = [_record("entry"), _record("son")]
+        fathers = [_father("entry", sites=[
+            _site("son", arms=[{"kind": "if", "text": "A == B"}])])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        assert ("| son | no description | • A 等于 B | • A 不等于 B |"
+                in self._text(out))
+
+    def test_header_folds_a_multiline_declaration(self, tmp_path):
+        records = [_record(
+            "entry", declaration="static unsigned long\nentry(void)")]
+        fathers = [_father("entry")]
+        out, _paths = self._run(tmp_path, records, fathers)
+        assert ("no description。函数：static unsigned long entry(void)"
+                "该函数无工程内调用者，无返回值。无输入。") in self._text(out)
+
+    def test_placeholders_and_return_type(self, tmp_path):
+        records = [_record("entry", declaration=None, return_type="int")]
+        fathers = [_father("entry", sites=[_site("outside", file=None)])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        text = self._text(out)
+        assert ("no description。函数：（声明不可用）"
+                "该函数无工程内调用者，返回 int。无输入。") in text
+        assert "| outside | no description |" in text
+
+    def test_duplicate_rows_collapse(self, tmp_path):
+        records = [_record("entry"), _record("son")]
+        fathers = [_father("entry", sites=[_site("son"), _site("son")])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        assert self._text(out).count("| son | no description |") == 1
+
+    def test_same_file_variants_keep_each_description(self, tmp_path):
+        records = [
+            _record("entry"),
+            _record("son", guards=["PLATFORM_EVC"], ai_desc="EVC方向"),
+            _record("son", guards=["PLATFORM_CVC_300C"], ai_desc="300C方向"),
+        ]
+        fathers = [_father("entry", sites=[_site("son")])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        assert ("| son | PLATFORM_EVC：EVC方向；"
+                "PLATFORM_CVC_300C：300C方向 |") in self._text(out)
+
+    def test_multi_tu_sons_get_a_file_suffix(self, tmp_path):
+        records = [
+            _record("entry"),
+            _record("son", file="a/one.c", ai_desc="甲"),
+            _record("son", file="b/two.c", ai_desc="乙"),
+        ]
+        fathers = [_father("entry", sites=[
+            _site("son", "a/one.c"), _site("son", "b/two.c")])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        text = self._text(out)
+        assert "| son（one.c） | 甲 |" in text
+        assert "| son（two.c） | 乙 |" in text
+
+    def test_shared_basename_uses_relative_path(self, tmp_path):
+        one = str(tmp_path / "a" / "one.c")
+        two = str(tmp_path / "b" / "one.c")
+        records = [
+            _record("entry"),
+            _record("son", file=one),
+            _record("son", file=two),
+        ]
+        fathers = [_father("entry", sites=[
+            _site("son", one), _site("son", two)])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        text = self._text(out)
+        assert "| son（a/one.c） |" in text
+        assert "| son（b/one.c） |" in text
+
+    def test_multi_variant_father_renders_one_block_per_variant(self,
+                                                               tmp_path):
+        records = [
+            _record("entry", guards=["PLATFORM_EVC"], ai_desc="EVC入口"),
+            _record("entry", guards=["PLATFORM_CVC_300C"],
+                    ai_desc="300C入口"),
+            _record("son"),
+        ]
+        fathers = [_father("entry", sites=[_site("son")])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        text = self._text(out)
+        assert "### PLATFORM_EVC" in text
+        assert "EVC入口。函数：" in text
+        assert "### PLATFORM_CVC_300C" in text
+        assert "300C入口。函数：" in text
+        assert text.count("| 函数名称 |") == 1
+
+    def test_condition_pipes_are_escaped(self, tmp_path):
+        records = [_record("entry"), _record("son")]
+        fathers = [_father("entry", sites=[
+            _site("son", guards=["A || B"])])]
+        out, _paths = self._run(tmp_path, records, fathers)
+        assert (r"| son | no description | • A \|\| B | • !(A \|\| B) |"
+                in self._text(out))
+
+    def test_module_filename_is_sanitized(self, tmp_path):
+        records = [_record("entry")]
+        fathers = [_father("entry")]
+        out, paths = self._run(
+            tmp_path, records, fathers,
+            modules=[{"name": "A/B C:D", "entrances": ["entry"]}])
+        assert paths == [str(out / "A_B_C_D.md")]
+        assert (out / "A_B_C_D.md").is_file()
+
+    def test_sanitized_filename_collision_fails_before_writing(self, tmp_path):
+        records = [_record("e1"), _record("e2")]
+        fathers = [_father("e1"), _father("e2")]
+        modules = [{"name": "A/B", "entrances": ["e1"]},
+                   {"name": "A:B", "entrances": ["e2"]}]
+        out = tmp_path / "docs"
+        with pytest.raises(SystemExit) as exc:
+            run_docgen(records, fathers, modules, str(tmp_path), str(out),
+                       "markdown")
+        assert exc.value.code == 1
+        assert not out.exists()
+
+    def test_missing_father_record_fails(self, tmp_path, capsys):
+        with pytest.raises(SystemExit):
+            run_docgen([], [_father("ghost")],
+                       [{"name": "M", "entrances": ["ghost"]}],
+                       str(tmp_path), str(tmp_path / "docs"), "markdown")
+        assert ("no function record for entrance"
+                in capsys.readouterr().err)
+
+    def test_docx_is_not_implemented(self, tmp_path):
+        with pytest.raises(NotImplementedError, match="docx"):
+            run_docgen([], [], [{"name": "M", "entrances": []}],
+                       str(tmp_path), str(tmp_path / "docs"), "docx")
+        assert not (tmp_path / "docs").exists()
+
+
+class TestDocgenPipeline:
+    """Stage 4 through the real pipeline: markdown writes, docx fails."""
+
+    def test_markdown_run_writes_one_file_per_module(self, tmp_path):
+        (tmp_path / "main.c").write_text(
+            "int son(void) { return 1; }\n"
+            "void main(void) { (void)son(); }\n",
+            encoding="utf-8")
+        cfg = write_config(
+            tmp_path,
+            'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
+            'format = "markdown"\noutput_folder = "docs"\n'
+            + modules_toml('["main"]', name="Core"))
+        archdesign.run(cfg, {})
+        text = (tmp_path / "docs" / "Core.md").read_text(encoding="utf-8")
+        assert text.startswith("# Core\n\n## main\n")
+        assert ("no description。函数：void main(void)"
+                "该函数无工程内调用者，无返回值。无输入。") in text
+        assert "| son | no description |" in text
+
+    def test_docx_run_fails_before_writing(self, tmp_path):
+        (tmp_path / "main.c").write_text("void main(void) {}\n",
+                                         encoding="utf-8")
+        cfg = write_config(
+            tmp_path,
+            'type = "archdesign"\nroot_dir = "."\ncache_dir = "adcache"\n'
+            + ONE_MODULE)
+        with pytest.raises(NotImplementedError, match="docx"):
+            archdesign.run(cfg, {})
+        assert not (tmp_path / "out").exists()

@@ -136,6 +136,21 @@ def definition_guards(func_node) -> list[str]:
     return guards
 
 
+def definition_declaration(func_node) -> str:
+    """The definition's declaration text — everything from the node's first
+    byte up to the body's opening ``{``, verbatim with outer whitespace
+    stripped and line endings normalized to ``\\n``: storage class, return
+    type, pointer stars, and the parameter list as written. An inline
+    comment between signature and brace stays — it is part of the source
+    text. The document shows this real declaration instead of
+    reconstructing one from ``return_type`` + ``inputs``."""
+    body = func_node.child_by_field_name("body")
+    end = body.start_byte if body is not None else func_node.end_byte
+    text = func_node.text[:end - func_node.start_byte].decode(
+        errors="replace")
+    return text.replace("\r\n", "\n").replace("\r", "\n").strip()
+
+
 def body_key(func_node) -> str:
     """The ``normalized_body`` equivalent of a raw definition.
 

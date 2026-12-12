@@ -27,6 +27,12 @@ only. The fields serve identity, resolution, and comparison:
   convention — one record per `#ifdef`-variant body of a function),
 - `return_type` + `inputs` → the signature that anchors stage 3's prompt,
 - `normalized_body` → the comparison text behind the description carry,
+- `declaration` → the definition's raw source text up to the body's opening
+  `{`, outer whitespace trimmed and line endings normalized: storage class,
+  return type, pointer stars, and the parameter list exactly as written
+  (structure, regenerated on every extraction; absent when the body could
+  not be paired to a raw definition). The document shows this instead of a
+  signature reconstructed from `return_type` + `inputs`.
 - `guards` (definition-site) → the chain enclosing **this body's**
   definition: `[]` unconditional, e.g. `["PLATFORM_EVC"]` on the EVC variant
   — the build(s) in which this body is the live one, and the pairing a
@@ -71,6 +77,7 @@ text could only contradict it.
       "return_type": "void",
       "inputs": [],
       "normalized_body": "voidATO_interface_input_proc(void){Input_time_proc();Interface_adapter_evc_atp_msg_input_prepare();Other_app_msg_read();…",
+      "declaration": "void ATO_interface_input_proc(void)",
       "guards": []                      // unconditional definition
       // no calls, no called_by, no conditional_macros here: stage 2's raw
       // walk re-derives call sites with their guards; depth-1 stages read
@@ -185,8 +192,8 @@ still match the headers, the cached fathers ride straight into stage 3.
 
 The same ancestor walk reads runtime arms (stage 2.x): an ordered `arms`
 list beside `guards`, outermost first, kind-tagged entries — an `else` arm
-as its negated text, a `default` as the negation of every label in the
-switch body, guarded ones included:
+as its negated text, a `default` as the positive list of every case label
+in the switch body, guarded ones included:
 
 ```jsonc
 {
@@ -197,7 +204,9 @@ switch body, guarded ones included:
       { "kind": "if",   "text": "precise_mode_active()" },
       { "kind": "if",   "text": "!(mode == RUN)" },   // else arm: negated, in the same list
       { "kind": "loop", "text": "for (i = 0; i < RING_SIZE; i = next(i))" },
-      { "kind": "case", "switch": "msg_type", "arm": ["MSG_TYPE_ACK", "MSG_TYPE_NACK"] }
+      { "kind": "case", "switch": "msg_type", "arm": ["MSG_TYPE_ACK", "MSG_TYPE_NACK"] },
+      { "kind": "default", "switch": "msg_type",
+        "arm": ["MSG_TYPE_ACK", "MSG_TYPE_NACK"] }   // same labels, positive
     ]
   }
 }

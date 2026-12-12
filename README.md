@@ -40,22 +40,23 @@ The config's required `type` key selects the document:
 
 - **`moduledesign`** (default) — the shipped document: a design doc per
   function/file with call graphs and a type appendix.
-- **`archdesign`** — scaffold: the config is parsed and validated, but
-  generation reports a friendly "not implemented yet" until the document
-  shape is specced.
+- **`archdesign`** — architecture document: one markdown file per
+  configured module, each entrance a section with its declaration,
+  callers, inputs and a depth-1 son table. `format = "docx"` still reports
+  a friendly "not implemented" — use `markdown`.
 
 ## Project Configuration (`swift-doc.toml`)
 
 | Key | Default | Description |
 |---|---|---|
-| `type` | *required* | Document type: `moduledesign` (shipped) or `archdesign` (scaffold) |
+| `type` | *required* | Document type: `moduledesign` (shipped) or `archdesign` (markdown) |
 | `root_dir` | *required* | Project root to analyze |
 | `analyse_dirs` | `[root_dir]` | Subset of directories/files to generate docs for |
 | `cache_dir` | platform cache | Intermediate JSON directory |
 | `output_folder` | `out` | Output directory for docs and figures |
 | `ai` | `off` | `on` / `off` for AI-generated descriptions |
 | `ai_workers` | `6` | Number of parallel AI workers for enrichment |
-| `format` | `docx` | Output format (`markdown`, `docx`) |
+| `format` | `docx` | Output format (`markdown`, `docx`; archdesign supports markdown only) |
 | `group_by` | `file` | Group docs per `function` or per `file` |
 | `style` | `plain` | Call-graph style (`plain`/`slate`/`fearless`/`red` images, or `table` inline) |
 | `embedded_global_reference` | `no` | Embed renumbered type references (A_1, A_2, …) in each document |

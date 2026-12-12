@@ -15,9 +15,10 @@ Miss the gate (or delete the cache dir) and stages 1-2 run; stage 1's
 graft carries ``ai_desc`` across that rewrite on body-text equality, so
 a code edit re-pays the AI only for bodies that actually changed.
 
-Stage 4 (docgen) is specced in docs/archdesign-pipeline.md and lands
-next; ``run()`` completes stages 1-3, then raises
-``NotImplementedError`` so cli reports the honest state.
+Stage 4 (docgen) receives the live ``records`` and ``fathers`` and writes
+one markdown file per configured module. Only markdown is implemented so
+far; ``format = "docx"`` raises ``NotImplementedError``, which cli turns
+into a friendly failure.
 """
 
 import hashlib
@@ -27,6 +28,7 @@ import os
 
 from _version import VERSION
 from archdesign.callsites import run_callsites
+from archdesign.docgen import run_docgen
 from archdesign.enrich import run_enrich
 from archdesign.entrances import validate_entrances
 from archdesign.extract import _cache_path, run_extract
@@ -85,8 +87,9 @@ def _load_analysis_caches(cache_dir: str, root_dir: str, stamp: str,
 
 
 def run(root_dir: str, cache_dir: str, entrances: list[str],
-        config_path: str, ai: str) -> None:
-    """Run stages 1-3 for a validated config, then report what is pending."""
+        modules: list[dict], output_folder: str, config_path: str, ai: str,
+        doc_format: str) -> None:
+    """Run stages 1-4 for a validated config and write the documents."""
     stamp = code_stamp(root_dir)
     cached = _load_analysis_caches(cache_dir, root_dir, stamp, entrances)
     if cached is not None:
@@ -96,14 +99,8 @@ def run(root_dir: str, cache_dir: str, entrances: list[str],
             "and %s fathers loaded from cache", len(records), len(fathers))
         validate_entrances(entrances, records, config_path)
     else:
-        records = run_extract(root_dir, cache_dir, entrances, config_path,
-                              stamp)
+        records = run_extract(root_dir, cache_dir, entrances, config_path,stamp)
         fathers = run_callsites(root_dir, entrances, records, cache_dir,
                                 stamp)
     run_enrich(records, fathers, root_dir, cache_dir, ai, stamp)
-    sites = sum(len(f["call_sites"]) for f in fathers)
-    raise NotImplementedError(
-        f"archdesign stage 4 (docgen) is not implemented yet — analysis and "
-        f"enrichment complete: {len(fathers)} fathers, {sites} call sites; "
-        f"functions and fathers caches ready at {cache_dir}"
-    )
+    run_docgen(records, fathers, modules, root_dir, output_folder,doc_format)

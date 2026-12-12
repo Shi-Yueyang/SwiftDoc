@@ -1,9 +1,11 @@
 """archdesign stage 1: record-guard extraction + entrance validation gate.
 
 Pure extraction via ``shared/parser`` in ``keep_all`` preprocess mode, then
-archdesign's projection: identity, signature, ``normalized_body``, and the
+archdesign's projection: identity, signature, ``normalized_body``, the
 ``guards`` of the preprocessor chain enclosing the **definition** — the
-build(s) in which that body is the live one (`[]` = unconditional). Call
+build(s) in which that body is the live one (`[]` = unconditional) — and
+the verbatim ``declaration`` text (the raw definition up to the body's
+opening brace, storage class included). Call
 lists are not cached — stage 2 re-derives call sites (with guards) by
 walking the raw source, and preprocessed ``calls`` would only ever
 contradict it. The parser's ``called_by``, function-level
@@ -47,7 +49,13 @@ import os
 
 from _version import VERSION
 from archdesign.entrances import validate_entrances
-from archdesign.guards import _function_defs, body_key, definition_guards, load_raw_tree
+from archdesign.guards import (
+    _function_defs,
+    body_key,
+    definition_declaration,
+    definition_guards,
+    load_raw_tree,
+)
 from shared.cache import write_json
 from shared.models import FuncDef, FuncInput
 from shared.parser import extract_all_globals, scan_all_functions, scan_project_types
@@ -82,11 +90,13 @@ def _project_function(func: FuncDef) -> dict:
 
 def _attach_definition_guards(records: list[dict]) -> None:
     """Pair each record with its raw definition and store that definition's
-    enclosing chain as ``guards``.
+    enclosing chain as ``guards`` and its verbatim declaration text as
+    ``declaration``.
 
     Grouped per `(name, file)`: matching ``body_key`` nodes pairs records to
     definitions regardless of traversal order; identical-body variants pair
-    positionally. An unpairable record keeps ``guards: []`` with a warning.
+    positionally. An unpairable record keeps ``guards: []`` (and no
+    declaration) with a warning.
     """
     groups: dict[tuple[str, str], list[dict]] = {}
     for record in records:
@@ -105,10 +115,11 @@ def _attach_definition_guards(records: list[dict]) -> None:
                                file, exc)
                 continue
         defs = _function_defs(trees[file].root_node, name)
-        keys = [(body_key(node), definition_guards(node)) for node in defs]
+        keys = [(body_key(node), definition_guards(node),
+                 definition_declaration(node)) for node in defs]
         taken: set[int] = set()
         for record in group:
-            hit = next((i for i, (key, _g) in enumerate(keys)
+            hit = next((i for i, (key, _g, _d) in enumerate(keys)
                         if i not in taken and key == record["normalized_body"]),
                        None)
             if hit is None:
@@ -119,6 +130,7 @@ def _attach_definition_guards(records: list[dict]) -> None:
                 continue
             taken.add(hit)
             record["guards"] = keys[hit][1]
+            record["declaration"] = keys[hit][2]
         if len(group) > 1:
             logger.debug(
                 "duplicate definition of %s in %s (%d #ifdef-variant bodies); "

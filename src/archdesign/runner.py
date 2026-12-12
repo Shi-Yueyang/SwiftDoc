@@ -36,12 +36,13 @@ def run(config_path: str, raw_config: dict) -> None:
 
     cache_dir = _resolve_relative(
         config["cache_dir"] or str(get_default_cache_dir()), config_dir)
+    output_folder = _resolve_relative(config["output_folder"], config_dir)
 
     # All cheap validation passed; anything interactive goes last.
-    # output_folder resolution arrives with the stage-4 writer.
     if config["ai"] == "on":
         ensure_ai_config_interactive()
 
     pipeline.run(root_dir=root_dir, cache_dir=cache_dir,
-                 entrances=config["entrances"], config_path=config_path,
-                 ai=config["ai"])
+                 entrances=config["entrances"], modules=config["modules"],
+                 output_folder=output_folder, config_path=config_path,
+                 ai=config["ai"], doc_format=config["format"])

@@ -19,9 +19,10 @@ holds two outermost-first lists, both keys on every row:
   test, or ``for`` clause alike; a ``do``'s header is its trailing
   ``while (...)``); ``case`` → the switch's selector plus the labels
   attached to the reached body (a label-only ``case`` directly above stacks
-  in), ``default`` → the negation of every label in the switch body, a
-  lexical sweep. Negation applies only to bare expressions; loop headers
-  and selectors are never negated.
+  in), ``default`` → every case label in the switch body, a lexical sweep,
+  stored positive (the ``kind`` tag tells docgen to read them as the
+  labels to avoid). Negation applies only to bare expressions; loop
+  headers and selectors are never negated.
 
 Calls of the extraction baseline (``_IGNORED_CALLS``) produce no rows.
 
@@ -190,7 +191,7 @@ def _case_entry(node) -> dict | None:
         for other in _switch_case_nodes(switch):
             other_kind, other_labels, _c = _case_label(other)
             if other_kind == "case":
-                arm.extend(_negate(label) for label in other_labels)
+                arm.extend(other_labels)
     else:
         arm = list(labels)
         # stacked labels: label-only case nodes directly above merge in
@@ -211,7 +212,7 @@ def _case_entry(node) -> dict | None:
                     break
                 arm = other_labels + arm
                 j -= 1
-    return {"kind": "case", "switch": selector, "arm": arm}
+    return {"kind": kind, "switch": selector, "arm": arm}
 
 
 def _condition_of_call(call) -> dict:
