@@ -6,7 +6,7 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 Install the package locally with `python -m pip install -e .`; run the sample with `swift-doc examples/c/swift-doc.toml` (`ai = "off"`). Run the full suite with `pytest tests/ -q`; focused examples include `pytest tests/test_module_analysis.py -v` and `pytest tests/test_module_analysis.py::TestAnalyzePointerDirections -v`.
 
-The Windows release is built by `.github/workflows/build-windows.yml` as a PyInstaller onedir bundle. The artifact contains `swift-doc.exe`, `_internal/`, the concise `README.md`, and a generated `swift-doc.toml`; keep the workflow as the source of truth for packaging steps.
+The Windows release is built by `.github/workflows/build-windows.yml` as a PyInstaller onedir bundle. See the README Build section for the local packaging command; the artifact contains `swift-doc.exe`, `_internal/`, the concise `README.md`, and a generated `swift-doc.toml`. Keep the workflow as the source of truth for release assembly.
 
 ## Architecture
 

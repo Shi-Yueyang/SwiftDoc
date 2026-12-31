@@ -25,12 +25,13 @@ jobs:
 
       - name: Build exe
         run: |
+          $iconPath = (Resolve-Path assets/swift-doc.ico).Path
           pyinstaller `
             --name swift-doc `
             --onedir `
             --contents-directory _internal `
             --paths src `
-            --icon assets/swift-doc.ico `
+            --icon $iconPath `
             --collect-all tree_sitter `
             --collect-all tree_sitter_c `
             --distpath build/onedir-dist `
