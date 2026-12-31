@@ -2,7 +2,6 @@ import json
 import os
 import platform
 import sys
-from getpass import getpass
 from pathlib import Path
 
 from openai import OpenAI
@@ -222,12 +221,12 @@ def save_user_config(config, config_path=None):
     return config_path
 
 
-def _prompt_value(label, current_value=None, secret=False):
+def _prompt_value(label, current_value=None):
     prompt = f"{label}"
     if current_value:
         prompt += " [press Enter to keep current value]"
     prompt += ": "
-    entered = getpass(prompt) if secret else input(prompt)
+    entered = input(prompt)
     entered = entered.strip()
     if entered:
         return entered
@@ -253,7 +252,7 @@ def run_ai_onboarding(existing_config=None):
     while True:
         try:
             candidate = {
-                "api_key": _prompt_value("AI API key", existing_config.get("api_key"), secret=True),
+                "api_key": _prompt_value("AI API key", existing_config.get("api_key")),
                 "base_url": _prompt_value("AI base URL", existing_config.get("base_url")),
                 "model_name": _prompt_value("AI model name", existing_config.get("model_name")),
             }
@@ -290,6 +289,15 @@ def run_ai_onboarding(existing_config=None):
         config_path = save_user_config(candidate)
         _print_status("Saved", f"AI config -> {config_path}", "success")
         return candidate, config_path
+
+
+def configure_ai_interactive() -> tuple[dict, Path]:
+    existing_config, config_path = load_user_config()
+    if not sys.stdin.isatty():
+        raise RuntimeError("AI configuration requires an interactive terminal.")
+
+    _print_status("AI setup", f"Target: {config_path}", "accent")
+    return run_ai_onboarding(existing_config)
 
 
 def ensure_ai_config_interactive():

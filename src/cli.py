@@ -8,22 +8,19 @@ import tomllib
 import archdesign
 import moduledesign
 from _version import VERSION
+from shared.manager import configure_ai_interactive
 from shared.utils import fail
 
 
-USAGE = f"""\
-swift-doc {VERSION} - C code analysis that generates documentation with call graphs.
-
-Usage:
-  swift-doc <config.toml>
-  swift-doc <project-folder>
-
-Passing a folder uses its single top-level .toml as the config.
-The TOML config carries every option and must declare its document type
-via the required ``type`` key; there are no CLI flags. Relative paths in
-the config resolve against the config file's directory, so drag-and-drop
-onto the exe works.
-"""
+USAGE = (
+        f"swift-doc {VERSION} - Generate C documentation.\n\n"
+        "Usage:\n"
+        "  swift-doc help\n"
+        "  swift-doc config\n"
+        "  swift-doc <config.toml|project-folder>\n\n"
+        "help, -h, --help: show this message.\n"
+        "config: set or update per-user AI settings.\n"
+)
 
 # Doctype dispatch table: each package exposes run(config_path, raw_config).
 # Order of keys defines the order listed in the unknown-type error.
@@ -36,6 +33,13 @@ _DOC_MODULES = {
 def _usage_error(message: str) -> None:
     print(USAGE, file=sys.stderr)
     fail(message)
+
+
+def configure_ai() -> None:
+    try:
+        configure_ai_interactive()
+    except RuntimeError as exc:
+        fail(str(exc))
 
 
 def _discover_config(folder: str) -> str:
@@ -109,8 +113,17 @@ def main() -> None:
 
     if not args:
         _usage_error("no config file given")
-    if args[0] in ("-h", "--help"):
+    if args[0] in ("help", "-h", "--help"):
         print(USAGE)
+        return
+    if args[0] == "config":
+        if len(args) > 1:
+            _usage_error(f"unexpected arguments: {' '.join(args[1:])}")
+        try:
+            configure_ai()
+        except KeyboardInterrupt:
+            print("\nInterrupted.", file=sys.stderr)
+            raise SystemExit(130)
         return
     if len(args) > 1:
         _usage_error(

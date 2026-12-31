@@ -4,7 +4,9 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 
 ## Build, Test & CLI Usage
 
-See [README.md](README.md) for build, test, and CLI commands.
+Install the package locally with `python -m pip install -e .`; run the sample with `swift-doc examples/c/swift-doc.toml` (`ai = "off"`). Run the full suite with `pytest tests/ -q`; focused examples include `pytest tests/test_module_analysis.py -v` and `pytest tests/test_module_analysis.py::TestAnalyzePointerDirections -v`.
+
+The Windows release is built by `.github/workflows/build-windows.yml` as a PyInstaller onedir bundle. The artifact contains `swift-doc.exe`, `_internal/`, the concise `README.md`, and a generated `swift-doc.toml`; keep the workflow as the source of truth for packaging steps.
 
 ## Architecture
 
@@ -34,8 +36,8 @@ See [README.md](README.md) for build, test, and CLI commands.
 **Change detection** (`shared/compare.py`): `compare_functions(old, new, desc_fields)` and `compare_types(old, new, desc_fields)` diff fresh extractions against cached data using `normalized_body` (whitespace-stripped) or structural type keys. Only changed items trigger AI re-runs. Rename detection matches bodies/structures across added/removed sets; **which** description fields a rename carries over is slice policy — `desc_fields` defaults to `()` (detect but transfer nothing); moduledesign passes `_FUNC_DESC_FIELDS`/`_TYPE_DESC_FIELDS` from `moduledesign/enrich.py`.
 
 **Config**:
-- `shared/manager.py` — AI config stored per-platform in `swift-doc/config.json` (Windows: `%APPDATA%\swift-doc\`, macOS: `~/Library/Application Support/swift-doc/`, Linux: `~/.config/swift-doc/`). Required keys: `api_key`, `base_url`, `model_name`. Optional: `temperature` (default 1.0), `max_tokens` (default 800), `retry_count` (default 1). `STATE_DIR` is the config directory path. `APP_DIR_NAME = "swift-doc"`.
-- `moduledesign/toml_config.py` — moduledesign's TOML schema. `load_toml(path)` parses a config file into a flat dict; `DEFAULT_CONFIG_TEMPLATE` is the documented template shipped in the Windows release artifact. AI config for `ai = "on"` comes from `shared/manager.py` (per-user `config.json`); first run with `ai = "on"` triggers interactive onboarding via `ensure_ai_config_interactive()` — there is no separate config CLI command.
+- `shared/manager.py` — AI config stored per-platform in `swift-doc/config.json` (Windows: `%APPDATA%\swift-doc\`, macOS: `~/Library/Application Support/swift-doc/`, Linux: `~/.config/swift-doc/`). Required keys: `api_key`, `base_url`, `model_name`. Optional: `temperature` (default 1.0), `max_tokens` (default 800), `retry_count` (default 1). `STATE_DIR` is the config directory path. `APP_DIR_NAME = "swift-doc"`. `configure_ai_interactive()` is used by `swift-doc config` to edit settings; the API-key prompt uses visible terminal input.
+- `moduledesign/toml_config.py` — moduledesign's TOML schema. `load_toml(path)` parses a config file into a flat dict; `DEFAULT_CONFIG_TEMPLATE` is the documented template shipped in the Windows release artifact. AI config for `ai = "on"` comes from `shared/manager.py` (per-user `config.json`); first run with `ai = "on"` triggers interactive onboarding via `ensure_ai_config_interactive()`.
 - `archdesign/config.py` — archdesign's own schema v3 (rejects unknown keys and misrouted `type` values; a v2 top-level `entrances` key gets a guided "replaced by [[modules]]" error) + `ARCHDESIGN_CONFIG_TEMPLATE`. Required: `root_dir` and one or more `[[modules]]` tables, each exactly `{name, entrances}` — module names unique, entrance names unique across all modules, both non-empty, strings stripped. `load_toml` also returns the flattened `entrances` (module order, then in-module order) = document order; **modules are presentation, not analysis** — stages 1–3 and the gate header take only the flat list; docgen reads `modules` for headings and titles. Optional: `format` (`docx`|`markdown`, both implemented), `ai` (`on`|`off`), `cache_dir`, `output_folder`, `verbose`. No `defines` key — archdesign always parses in `keep_all` record-guard mode and stores raw guard text.
 
 **Call-graph rendering** (`shared/images.py`, called from `moduledesign/generators/`): `style` TOML option:
@@ -48,7 +50,7 @@ Long function names use `_wrap_text()` (underscore-aware line breaking) instead 
 
 ## TOML Project Config (`swift-doc.toml`)
 
-**Single usage:** `swift-doc <config.toml>` or `swift-doc <project-folder>` — the TOML config file is the only way to pass options; there are no CLI flags or subcommands. A folder argument auto-discovers its config at the **first level only** (`cli.py:_discover_config()`): the folder must hold exactly one `*.toml` (filename carries no special meaning); zero or multiple configs fail with a friendly error. Dispatch in `cli.py:dispatch()` routes the `type` key through `cli.py:_DOC_MODULES` into the doctype package; moduledesign's entry is `moduledesign/runner.py:run()`. Resolution: **TOML > built-in defaults** (`moduledesign/runner.py:_DEFAULTS`), with per-option validation against `moduledesign/runner.py:_CHOICES` and a friendly error on bad values. `cli.py main()` rejects anything but exactly one path argument (a `.toml` file, case-insensitive, or a folder).
+**Usage:** `swift-doc help` (`-h`, `--help`) prints the CLI summary; `swift-doc config` edits per-user AI settings; `swift-doc <config.toml>` or `swift-doc <project-folder>` generates documentation. Project options live in TOML, with no CLI flags. A folder argument auto-discovers its config at the **first level only** (`cli.py:_discover_config()`): the folder must hold exactly one `*.toml` (filename carries no special meaning); zero or multiple configs fail with a friendly error. Dispatch in `cli.py:dispatch()` routes the `type` key through `cli.py:_DOC_MODULES` into the doctype package; moduledesign's entry is `moduledesign/runner.py:run()`. Resolution: **TOML > built-in defaults** (`moduledesign/runner.py:_DEFAULTS`), with per-option validation against `moduledesign/runner.py:_CHOICES` and a friendly error on bad values. `cli.py main()` accepts the `config` command, a help alias, or exactly one path argument (a `.toml` file, case-insensitive, or a folder).
 
 Path semantics (drag-and-drop friendly): relative `root_dir`, `output_folder`, `cache_dir` resolve against the config file's directory; `analyse_dirs` entries resolve against `root_dir`. `verbose = true` in TOML enables debug logging.
 
@@ -65,6 +67,8 @@ calls = ["memcpy", "memset"]
 types = ["noisy_type"]
 kinds = []
 ```
+
+The remaining moduledesign controls are `ai_workers` (default `6`), `style` (`plain`, `slate`, `fearless`, `red`, or `table`), `embedded_global_reference` (`yes`/`no`, default `no`), and `out_param_location` (`inputs`/`outputs`, default `inputs`). `[sections]` accepts boolean switches for document sections, all enabled by default. The exact defaults and validation choices live in `moduledesign/runner.py`.
 
 `DEFAULT_CONFIG_TEMPLATE` in `moduledesign/toml_config.py` is the canonical moduledesign template; the Windows release workflow ships it as `swift-doc.toml` in the build artifact.
 

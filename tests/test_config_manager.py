@@ -18,6 +18,7 @@ from shared.manager import (
     _normalize_config,
     _normalize_optional_config,
     _read_json_file,
+    _prompt_value,
     _ensure_optional_config_defaults,
     OPTIONAL_CONFIG_DEFAULTS,
     OPTIONAL_CONFIG_TYPES,
@@ -246,3 +247,9 @@ class TestSaveUserConfig:
             data = json.load(f)
         assert data["api_key"] == "new"
         assert data["temperature"] == 0.9
+
+
+class TestPromptValue:
+    def test_api_key_uses_visible_input(self, monkeypatch):
+        monkeypatch.setattr("builtins.input", lambda prompt: "visible-key")
+        assert _prompt_value("AI API key") == "visible-key"

@@ -77,19 +77,32 @@ class TestDispatch:
 
 
 class TestUsage:
-    """The single supported usage: swift-doc <config.toml|folder>."""
+    """Supported command and config-file usages."""
+
+    def test_config_command_starts_ai_configuration(self, monkeypatch):
+        import cli
+        called = []
+        monkeypatch.setattr(cli, "configure_ai_interactive", lambda: called.append(True))
+        monkeypatch.setattr("sys.argv", ["swift-doc", "config"])
+
+        main()
+
+        assert called == [True]
 
     def test_no_args_prints_usage_and_fails(self, monkeypatch, capsys):
         monkeypatch.setattr("sys.argv", ["swift-doc"])
         with pytest.raises(SystemExit) as exc:
             main()
         assert exc.value.code == 1
-        assert "Usage:\n  swift-doc <config.toml>" in capsys.readouterr().err
+        assert "Usage:\n  swift-doc help" in capsys.readouterr().err
 
-    def test_help_prints_usage_and_exits_zero(self, monkeypatch, capsys):
-        monkeypatch.setattr("sys.argv", ["swift-doc", "--help"])
+    @pytest.mark.parametrize("help_arg", ["help", "-h", "--help"])
+    def test_help_prints_short_usage_and_exits_zero(self, help_arg, monkeypatch, capsys):
+        monkeypatch.setattr("sys.argv", ["swift-doc", help_arg])
         main()  # no SystemExit
-        assert "Usage:\n  swift-doc <config.toml>" in capsys.readouterr().out
+        output = capsys.readouterr().out
+        assert "Usage:\n  swift-doc help" in output
+        assert "config: set or update per-user AI settings." in output
 
     def test_extra_args_rejected(self, tmp_path, monkeypatch, capsys):
         cfg = write_config(make_project(tmp_path)[1], 'root_dir = "."\n')
